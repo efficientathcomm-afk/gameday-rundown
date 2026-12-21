@@ -1,0 +1,4034 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp, getApps } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  updateDoc,
+  onSnapshot,
+  collection
+} from 'firebase/firestore';
+import {
+  Mic,
+  Tv,
+  Radio,
+  Volume2,
+  Lightbulb,
+  Play,
+  CheckCircle2,
+  RotateCcw,
+  Plus,
+  Edit3,
+  Trash2,
+  ChevronUp,
+  ChevronDown,
+  ShieldAlert,
+  Layers,
+  X,
+  ArrowRight,
+  Users,
+  Send,
+  BellRing,
+  BookOpen,
+  Smartphone,
+  Music,
+  Monitor,
+  Headphones,
+  Check,
+  Search,
+  Sparkles,
+  AlertTriangle,
+  Upload,
+  UserPlus,
+  ArrowLeftRight,
+  ListChecks,
+  Cloud,
+  CloudOff,
+  LogOut,
+  BarChart3,
+  Timer
+} from 'lucide-react';
+
+// Firebase Initialization (using provided project config, with environment override fallback)
+const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDjSL8uKSUElhTk6K3LICmrCCSYXO3Agos",
+  authDomain: "gameday-run-of-show.firebaseapp.com",
+  projectId: "gameday-run-of-show",
+  storageBucket: "gameday-run-of-show.firebasestorage.app",
+  messagingSenderId: "74878770581",
+  appId: "1:74878770581:web:110b603a6457cccd8a6a9c",
+  measurementId: "G-RCYTKW4QC4"
+};
+
+const resolvedFirebaseConfig =
+  typeof __firebase_config !== 'undefined' && __firebase_config
+    ? JSON.parse(__firebase_config)
+    : DEFAULT_FIREBASE_CONFIG;
+
+const firebaseApp = getApps().length ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
+const auth = getAuth(firebaseApp);
+const db = getFirestore(firebaseApp);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'gameday-run-of-show';
+
+// Abbreviation Expanders for Spoken PA Delivery
+const POS_MAP = {
+  G: 'Guard',
+  PG: 'Point Guard',
+  SG: 'Shooting Guard',
+  F: 'Forward',
+  SF: 'Small Forward',
+  PF: 'Power Forward',
+  C: 'Center',
+  'G/F': 'Guard/Forward',
+  'F/G': 'Guard/Forward',
+  'F/C': 'Forward/Center',
+  'C/F': 'Forward/Center'
+};
+
+const CLASS_MAP = {
+  FR: 'Freshman',
+  'FR.': 'Freshman',
+  FRESHMAN: 'Freshman',
+  FY: 'First-Year',
+  SO: 'Sophomore',
+  'SO.': 'Sophomore',
+  SOPHOMORE: 'Sophomore',
+  JR: 'Junior',
+  'JR.': 'Junior',
+  JUNIOR: 'Junior',
+  SR: 'Senior',
+  'SR.': 'Senior',
+  SENIOR: 'Senior',
+  GR: 'Graduate Student',
+  'GR.': 'Graduate Student',
+  GRAD: 'Graduate Student',
+  '5TH': 'Fifth-Year Senior'
+};
+
+const STATE_MAP = {
+  'Pa.': 'Pennsylvania',
+  PA: 'Pennsylvania',
+  'Md.': 'Maryland',
+  MD: 'Maryland',
+  'N.J.': 'New Jersey',
+  NJ: 'New Jersey',
+  'Va.': 'Virginia',
+  VA: 'Virginia',
+  'N.Y.': 'New York',
+  NY: 'New York',
+  'Del.': 'Delaware',
+  DE: 'Delaware',
+  'Mass.': 'Massachusetts',
+  MA: 'Massachusetts',
+  'Conn.': 'Connecticut',
+  CT: 'Connecticut',
+  'N.C.': 'North Carolina',
+  NC: 'North Carolina',
+  'S.C.': 'South Carolina',
+  SC: 'South Carolina',
+  'Fla.': 'Florida',
+  FL: 'Florida',
+  'Ill.': 'Illinois',
+  IL: 'Illinois',
+  'Mich.': 'Michigan',
+  MI: 'Michigan',
+  'Minn.': 'Minnesota',
+  MN: 'Minnesota',
+  'Wis.': 'Wisconsin',
+  WI: 'Wisconsin',
+  'Ind.': 'Indiana',
+  IN: 'Indiana',
+  'Calif.': 'California',
+  CA: 'California',
+  'Tex.': 'Texas',
+  TX: 'Texas',
+  'D.C.': 'Washington, D.C.',
+  DC: 'Washington, D.C.',
+  Ohio: 'Ohio',
+  OH: 'Ohio'
+};
+
+function expandHeight(ht) {
+  if (!ht) return '';
+  const cleaned = ht.trim().replace(/['"]/g, '-');
+  const match = cleaned.match(/^(\d+)[-–](\d+)$/);
+  if (match) {
+    return `${match[1]}-foot-${match[2]}`;
+  }
+  return ht;
+}
+
+function expandHometown(hometown) {
+  if (!hometown) return '';
+  let result = hometown.trim();
+  Object.entries(STATE_MAP).forEach(([abbr, full]) => {
+    const escaped = abbr.replace('.', '\\.');
+    const regex = new RegExp(`(,\\s*)${escaped}$`, 'i');
+    if (regex.test(result)) {
+      result = result.replace(regex, `$1${full}`);
+    }
+  });
+  return result;
+}
+
+function expandPosition(pos) {
+  if (!pos) return '';
+  return POS_MAP[pos.trim().toUpperCase()] || pos;
+}
+
+function expandClassYear(yr) {
+  if (!yr) return '';
+  return CLASS_MAP[yr.trim().toUpperCase()] || yr;
+}
+
+function parseRosterText(rawText, prefix = 'imp') {
+  if (!rawText || !rawText.trim()) return [];
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const parsed = [];
+  lines.forEach((line, idx) => {
+    const delimiter = line.includes('\t') ? '\t' : line.includes('|') ? '|' : ',';
+    const cols = line.split(delimiter).map((c) => c.trim());
+    if (cols.length < 2) return;
+
+    const firstColClean = cols[0].replace(/^#/, '').trim();
+    if (
+      idx === 0 &&
+      (firstColClean === '' ||
+        isNaN(Number(firstColClean)) ||
+        /^(no|num|number|#)/i.test(firstColClean))
+    ) {
+      return;
+    }
+
+    const num = firstColClean || String(idx + 1);
+    const name = cols[1] || 'Unknown Player';
+    const pos = cols[2] || 'G';
+    const height = cols[3] || '';
+    const classYear = cols[4] || '';
+    const hometown = cols[5] || '';
+    const pronunciation = cols[6] || '';
+
+    parsed.push({
+      id: `${prefix}-${Date.now()}-${idx}`,
+      num,
+      name,
+      pos,
+      height,
+      classYear,
+      hometown,
+      pronunciation,
+      fouls: 0,
+      starter: false
+    });
+  });
+
+  return parsed;
+}
+
+const SAMPLE_HOME_ROSTER_PASTE = `##\tName\tPosition\tHeight\tClass\tHometown\tPronunciation
+2\tCaleb Davis\tG\t6-1\tSr.\tBaltimore, Md.\tKAY-leb DAY-vis
+4\tJordan Miller\tG\t6-3\tJr.\tLancaster, Pa.\tJOR-dan MIL-ler
+5\tAidan Brooks\tG\t6-0\tSo.\tCherry Hill, N.J.\tAY-den BROOKS
+11\tNate Williams\tF\t6-6\tSr.\tAlexandria, Va.\tNAYT WIL-yums
+14\tSamir Patel\tG\t6-2\tFr.\tEdison, N.J.\tsuh-MEER puh-TEL
+22\tLiam O'Connor\tF\t6-7\tJr.\tWest Chester, Pa.\tLEE-am oh-KON-ner
+24\tDevon Ross\tF\t6-5\tSo.\tSilver Spring, Md.\tDEV-on ROSS
+31\tTyler Grant\tF\t6-8\tSr.\tMorristown, N.J.\tTY-ler GRANT
+34\tMarcus Vance\tC\t6-10\tSr.\tHarrisburg, Pa.\tMAR-kus VANCE
+42\tOwen Gallagher\tC\t6-9\tFr.\tWilmington, Del.\tOH-en GAL-uh-her`;
+
+const SAMPLE_VISITOR_ROSTER_PASTE = `##\tName\tPosition\tHeight\tClass\tHometown\tPronunciation
+1\tKieran Thorne\tG\t6-0\tJr.\tPrinceton, N.J.\tKEER-an THORN
+3\tMateo Alvarez\tG\t6-2\tSr.\tWhite Plains, N.Y.\tmuh-TAY-oh AL-vuh-rez
+10\tRyan Vance\tG\t6-1\tFr.\tTowson, Md.\tRY-an VANCE
+12\tJulian Mercer\tF\t6-6\tJr.\tBryn Mawr, Pa.\tJOO-lee-an MER-ser
+15\tToby Boone\tG\t6-4\tSo.\tReston, Va.\tTOH-bee BOON
+21\tDamian Kowalski\tF\t6-7\tSr.\tScranton, Pa.\tDAY-mee-an koh-WALL-skee
+25\tElijah Hall\tF\t6-5\tFr.\tNewark, Del.\tih-LY-juh HALL
+33\tBrendan Sterling\tC\t6-9\tSr.\tStamford, Conn.\tBREN-dan STER-ling`;
+
+// Initial Reusable Read & Cue Library (Scoped by Sport)
+const INITIAL_READ_LIBRARY = [
+  {
+    id: 'lib-1',
+    sport: 'Basketball',
+    category: 'Sportsmanship',
+    title: 'Centennial Conference Sportsmanship Read',
+    trigger: '-12:00 Pregame',
+    broadcastRead: true,
+    paScript:
+      'Gettysburg College and the Centennial Conference promote good sportsmanship by student-athletes, coaches, and spectators. We request your cooperation by supporting the participants and officials in a positive manner.',
+    boardRoutes: [
+      { id: 'r1', slate: 'Centennial Sportsmanship Fullscreen', zone: 'Main Board' },
+      { id: 'r2', slate: 'Clean Lower-Third Graphic', zone: 'Broadcast Feed' }
+    ],
+    audio: 'Duck Music Bed -18dB during PA read',
+    lighting: 'Full Arena House',
+    broadcast: 'SIMULCAST READ: Open Stream Mic + Lower Third',
+    promoNotes: '',
+    bandCue: ''
+  },
+  {
+    id: 'lib-2',
+    sport: 'Basketball',
+    category: 'Sponsor Read',
+    title: 'Adams County Orthopedics Media TO Sponsor',
+    trigger: 'Media TO (Under 16:00)',
+    broadcastRead: true,
+    paScript:
+      'Tonight’s broadcast and gameday presentation is brought to you in part by Adams County Orthopedics—proud medical partner of Gettysburg College Athletics!',
+    boardRoutes: [
+      { id: 'r1', slate: 'Adams County Ortho Logo Slate (15s)', zone: 'Main Board' },
+      { id: 'r2', slate: 'Ortho Ribbon Loop', zone: 'Ribbon / Fascia' }
+    ],
+    audio: 'Sponsor Bed #1 (Level -16dB)',
+    lighting: 'Full Arena House',
+    broadcast: '60s Commercial Break — Sponsor Bug',
+    promoNotes: 'Stage Flex Cam crew at South baseline during first 15s',
+    bandCue: 'HOLD — Audio bed active during sponsor read'
+  },
+  {
+    id: 'lib-3',
+    sport: 'Basketball',
+    category: 'On-Court Promo',
+    title: 'Bookstore $500 Half-Court Shot Challenge',
+    trigger: 'Halftime :10:00',
+    broadcastRead: false,
+    paScript:
+      'Welcome to halftime at Bream Gym! Please welcome our contestant to center court for the $500 College Bookstore Half-Court Shot Challenge!',
+    boardRoutes: [
+      { id: 'r1', slate: 'Center Court Iso Cam + Contest Graphic', zone: 'Main Board' },
+      { id: 'r2', slate: 'Bookstore Logo Loop', zone: "Scorer's Table LED" }
+    ],
+    audio: 'Drumroll Bed -> Airhorn / Swish SFX',
+    lighting: 'Arena House + Center Court Spot',
+    broadcast: 'Halftime Wide Court Cut-In',
+    promoNotes: 'Meet contestant at Sec 104 tunnel at :12:00; verify waiver & game ball',
+    bandCue: 'Standby for Fight Song immediately if shot goes in!'
+  },
+  {
+    id: 'lib-4',
+    sport: 'Basketball',
+    category: 'Starting Lineups',
+    title: 'Anthem & Starting Lineups Template',
+    trigger: '-03:30 Pregame',
+    broadcastRead: true,
+    paScript:
+      'Fans, please rise and remove your hats for our National Anthem... Now let’s meet tonight’s starting lineups! First for the visitors... And now, YOUR GETTYSBURG BULLETS!',
+    boardRoutes: [
+      { id: 'r1', slate: 'Anthem Flag -> Starter Headshot Cards', zone: 'Main Board' },
+      { id: 'r2', slate: 'Orange/Blue Pulse Loop', zone: 'Ribbon / Fascia' },
+      { id: 'r3', slate: 'Starter Lower-Third Cards', zone: 'Broadcast Feed' }
+    ],
+    audio: 'Anthem Track -> Intro Hyped Beat + Foghorn',
+    lighting: 'Scene: Intros Blackout + Orange/Blue Sweeps + Center Spot',
+    broadcast: 'Live Floor Cam 1 + Starter Graphics',
+    promoNotes: 'Line up cheer/dance tunnel along baseline at -04:00',
+    bandCue: 'Band tacet during recorded Anthem & PA intros; hit Fight Song after #5 starter'
+  },
+  {
+    id: 'lib-5',
+    sport: 'Football',
+    category: 'Game Ops / Band',
+    title: '3rd Down Defensive Hype & Band Hit',
+    trigger: 'Opponent 3rd Down',
+    broadcastRead: false,
+    paScript: 'IT’S THIRD DOWN AT MUSSELMAN STADIUM! BULLETS FANS, GET ON YOUR FEET AND MAKE SOME NOISE!',
+    boardRoutes: [
+      { id: 'r1', slate: '3RD DOWN — MAKE NOISE Animation', zone: 'Main Board' },
+      { id: 'r2', slate: 'Red/Orange Strobe Bar', zone: 'Ribbon / Fascia' }
+    ],
+    audio: 'Mute House PA Bed — Live Pep Band',
+    lighting: 'Stadium Floods (Night Games)',
+    broadcast: 'Crowd Shot / Line of Scrimmage',
+    promoNotes: 'Wave rally towels in Student Section West',
+    bandCue: 'PLAY: "3rd Down Fanfare" — HARD CUT when offense sets!'
+  }
+];
+
+const INITIAL_GAMES = [
+  {
+    id: 'mbb-fm-2026',
+    venue: 'Bream Gymnasium',
+    sport: 'Basketball',
+    title: "Men's Basketball vs. Franklin & Marshall",
+    shortTitle: 'MBB vs. F&M',
+    format: 'halves',
+    tipTime: '7:00 PM',
+    homeTeam: {
+      name: 'Gettysburg Bullets',
+      shortName: 'GETT',
+      roster: [
+        { id: 'h1', num: '2', name: 'Caleb Davis', pos: 'G', height: '6-1', classYear: 'Sr.', hometown: 'Baltimore, Md.', pronunciation: 'KAY-leb DAY-vis', fouls: 1, starter: true },
+        { id: 'h2', num: '4', name: 'Jordan Miller', pos: 'G', height: '6-3', classYear: 'Jr.', hometown: 'Lancaster, Pa.', pronunciation: 'JOR-dan MIL-ler', fouls: 2, starter: true },
+        { id: 'h3', num: '11', name: 'Nate Williams', pos: 'F', height: '6-6', classYear: 'Sr.', hometown: 'Alexandria, Va.', pronunciation: 'NAYT WIL-yums', fouls: 0, starter: true },
+        { id: 'h4', num: '22', name: 'Liam O’Connor', pos: 'F', height: '6-7', classYear: 'Jr.', hometown: 'West Chester, Pa.', pronunciation: 'LEE-am oh-KON-ner', fouls: 3, starter: true },
+        { id: 'h5', num: '34', name: 'Marcus Vance', pos: 'C', height: '6-10', classYear: 'Sr.', hometown: 'Harrisburg, Pa.', pronunciation: 'MAR-kus VANCE', fouls: 1, starter: true },
+        { id: 'h6', num: '5', name: 'Aidan Brooks', pos: 'G', height: '6-0', classYear: 'So.', hometown: 'Cherry Hill, N.J.', pronunciation: 'AY-den BROOKS', fouls: 0, starter: false },
+        { id: 'h7', num: '14', name: 'Samir Patel', pos: 'G', height: '6-2', classYear: 'Fr.', hometown: 'Edison, N.J.', pronunciation: 'suh-MEER puh-TEL', fouls: 1, starter: false },
+        { id: 'h8', num: '24', name: 'Devon Ross', pos: 'F', height: '6-5', classYear: 'So.', hometown: 'Silver Spring, Md.', pronunciation: 'DEV-on ROSS', fouls: 0, starter: false },
+        { id: 'h9', num: '31', name: 'Tyler Grant', pos: 'F', height: '6-8', classYear: 'Sr.', hometown: 'Morristown, N.J.', pronunciation: 'TY-ler GRANT', fouls: 2, starter: false },
+        { id: 'h10', num: '42', name: 'Owen Gallagher', pos: 'C', height: '6-9', classYear: 'Fr.', hometown: 'Wilmington, Del.', pronunciation: 'OH-en GAL-uh-her', fouls: 0, starter: false }
+      ]
+    },
+    awayTeam: {
+      name: 'Franklin & Marshall Diplomats',
+      shortName: 'F&M',
+      roster: [
+        { id: 'a1', num: '1', name: 'Kieran Thorne', pos: 'G', height: '6-0', classYear: 'Jr.', hometown: 'Princeton, N.J.', pronunciation: 'KEER-an THORN', fouls: 2, starter: true },
+        { id: 'a2', num: '3', name: 'Mateo Alvarez', pos: 'G', height: '6-2', classYear: 'Sr.', hometown: 'White Plains, N.Y.', pronunciation: 'muh-TAY-oh AL-vuh-rez', fouls: 1, starter: true },
+        { id: 'a3', num: '12', name: 'Julian Mercer', pos: 'F', height: '6-6', classYear: 'Jr.', hometown: 'Bryn Mawr, Pa.', pronunciation: 'JOO-lee-an MER-ser', fouls: 4, starter: true },
+        { id: 'a4', num: '21', name: 'Damian Kowalski', pos: 'F', height: '6-7', classYear: 'Sr.', hometown: 'Scranton, Pa.', pronunciation: 'DAY-mee-an koh-WALL-skee', fouls: 1, starter: true },
+        { id: 'a5', num: '33', name: 'Brendan Sterling', pos: 'C', height: '6-9', classYear: 'Sr.', hometown: 'Stamford, Conn.', pronunciation: 'BREN-dan STER-ling', fouls: 2, starter: true },
+        { id: 'a6', num: '10', name: 'Ryan Vance', pos: 'G', height: '6-1', classYear: 'Fr.', hometown: 'Towson, Md.', pronunciation: 'RY-an VANCE', fouls: 0, starter: false },
+        { id: 'a7', num: '15', name: 'Toby Boone', pos: 'G', height: '6-4', classYear: 'So.', hometown: 'Reston, Va.', pronunciation: 'TOH-bee BOON', fouls: 1, starter: false },
+        { id: 'a8', num: '25', name: 'Elijah Hall', pos: 'F', height: '6-5', classYear: 'Fr.', hometown: 'Newark, Del.', pronunciation: 'ih-LY-juh HALL', fouls: 0, starter: false }
+      ]
+    },
+    cues: [
+      {
+        id: 'c-1',
+        phase: 'pregame',
+        trigger: '-60:00 | 6:00 PM',
+        title: 'Doors Open & Warmup Loop',
+        status: 'done',
+        broadcastRead: false,
+        promoReady: true,
+        paScript:
+          'Welcome to Bream Gymnasium on the campus of Gettysburg College! Tonight your Bullets take on the Franklin & Marshall Diplomats. Tip-off is set for 7:00 PM.',
+        boardRoutes: [
+          { id: 'br-1', slate: 'Bullets Hype Graphic + Game Clock -60:00', zone: 'Main Board' },
+          { id: 'br-2', slate: 'Welcome to Bream Gym Ticker', zone: 'Ribbon / Fascia' }
+        ],
+        audio: 'Pregame Warmup Playlist (Level -14dB)',
+        lighting: 'Full Arena House + Court Floods',
+        broadcast: 'Stream Slate: "Coverage Begins at 6:50 PM"',
+        promoNotes: 'Set promo table & T-shirt cannons behind North baseline',
+        bandCue: 'Pep Band load-in & tuning complete by -25:00'
+      },
+      {
+        id: 'c-2',
+        phase: 'pregame',
+        trigger: '-12:00 | 6:48 PM',
+        title: 'Pregame Sponsor & Sportsmanship Read',
+        status: 'done',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'Gettysburg College and the Centennial Conference promote good sportsmanship by student-athletes, coaches, and spectators. We request your cooperation by supporting the participants and officials in a positive manner.',
+        boardRoutes: [
+          { id: 'br-21', slate: 'Centennial Sportsmanship Fullscreen', zone: 'Main Board' },
+          { id: 'br-22', slate: 'Sportsmanship Lower-Third', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Duck Music Bed -18dB during PA read',
+        lighting: 'Full Arena House',
+        broadcast: 'SIMULCAST READ: Open Stream Mic + Lower Third Graphic',
+        promoNotes: '',
+        bandCue: 'Tacet during PA sportsmanship read'
+      },
+      {
+        id: 'c-3',
+        phase: 'pregame',
+        trigger: '-03:30 | 6:56 PM',
+        title: 'National Anthem & Starting Lineups',
+        status: 'live',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'Fans, please rise and remove your hats for the playing of our National Anthem... Now, let’s meet the starting lineups! First for the visiting Franklin & Marshall Diplomats... And now, YOUR GETTYSBURG BULLETS!',
+        boardRoutes: [
+          { id: 'br-31', slate: 'Anthem Flag -> Starter Headshot Cards', zone: 'Main Board' },
+          { id: 'br-32', slate: 'Orange/Blue Strobe Loop', zone: 'Ribbon / Fascia' },
+          { id: 'br-33', slate: 'Starter Lower-Third Cards', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Anthem Track -> Intro Hyped Beat + Foghorn on #34',
+        lighting: 'Scene: Intros Blackout + Orange/Blue Sweeps + Center Spot',
+        broadcast: 'Live Floor Cam 1 + Starter Lower Thirds',
+        promoNotes: 'Hold cheer tunnel at baseline until #34 is announced',
+        bandCue: 'PLAY: Gettysburg Fight Song immediately after #34 intro'
+      },
+      {
+        id: 'c-4',
+        phase: 'ingame',
+        trigger: 'First Dead Ball',
+        title: 'Student Section T-Shirt Toss',
+        status: 'queued',
+        broadcastRead: false,
+        promoReady: false,
+        paScript:
+          'Bullets fans, make some noise! Look toward the baseline as the promo crew launches tonight’s Orange & Blue gameday tees!',
+        boardRoutes: [
+          { id: 'br-41', slate: 'Live Crowd Cam + "MAKE NOISE" Overlay', zone: 'Main Board' },
+          { id: 'br-42', slate: 'T-Shirt Toss Graphic', zone: "Scorer's Table LED" }
+        ],
+        audio: 'Stinger: High-Energy Percussion Loop',
+        lighting: 'Full Arena House',
+        broadcast: 'Stay on Wide Court / Replay Package',
+        promoNotes: '2 promo staff at South baseline with 18 rolled XL tees — clear court before inbound!',
+        bandCue: 'HOLD — House audio track running'
+      },
+      {
+        id: 'c-5',
+        phase: 'ingame',
+        trigger: 'Media TO (Under 16:00)',
+        title: 'First Media Timeout — Flex Cam & Sponsor',
+        status: 'queued',
+        broadcastRead: true,
+        promoReady: false,
+        paScript:
+          'Tonight’s broadcast and gameday presentation is brought to you in part by Adams County Orthopedics. Bullets fans, check out the main board for the Flex Cam!',
+        boardRoutes: [
+          { id: 'br-51', slate: 'Sponsor Slate (15s) -> Flex Cam (30s)', zone: 'Main Board' },
+          { id: 'br-52', slate: 'Adams County Ortho Ribbon', zone: 'Ribbon / Fascia' },
+          { id: 'br-53', slate: 'Clean Feed / Commercial Slate', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Upbeat Pop Bed + Camera Shutter SFX',
+        lighting: 'Full Arena House',
+        broadcast: '60s Commercial Break #1 (Cue Stream Graphic)',
+        promoNotes: 'Point Flex Cam operator toward Student Section Row 3',
+        bandCue: 'HOLD — Commercial break audio bed active'
+      },
+      {
+        id: 'c-6',
+        phase: 'ingame',
+        trigger: 'Home 30s Timeout',
+        title: 'Gettysburg Timeout — Pep Band Hype',
+        status: 'queued',
+        broadcastRead: false,
+        promoReady: true,
+        paScript:
+          'Timeout Gettysburg! Bullets fans, get on your feet and let’s hear it for your Bullets!',
+        boardRoutes: [
+          { id: 'br-61', slate: '"GETTYSBURG TIMEOUT" + Defense Prompt', zone: 'Main Board' },
+          { id: 'br-62', slate: 'DEFENSE Chant Bar', zone: 'Ribbon / Fascia' }
+        ],
+        audio: 'Mute House Track — Live Pep Band',
+        lighting: 'House Hold (Accent LEDs Pulse Orange)',
+        broadcast: '30s Break — Sideline Huddle Tight Shot',
+        promoNotes: 'Cheer squad rally signs on baseline (no on-court entry)',
+        bandCue: 'PLAY: Pep Band Short Groove — HARD CUT at :15 horn!'
+      },
+      {
+        id: 'c-7',
+        phase: 'halftime',
+        trigger: 'Halftime :15:00 -> :08:00',
+        title: 'Halftime $500 Half-Court Shot Contest',
+        status: 'queued',
+        broadcastRead: false,
+        promoReady: false,
+        paScript:
+          'Welcome to halftime at Bream Gym! Please welcome our contestant to center court for the $500 Bookstore Half-Court Shot Challenge!',
+        boardRoutes: [
+          { id: 'br-71', slate: 'Center Court Iso Cam + Contest Graphic', zone: 'Main Board' },
+          { id: 'br-72', slate: 'Bookstore Logo Loop', zone: "Scorer's Table LED" }
+        ],
+        audio: 'Drumroll Bed -> Airhorn / Swish SFX',
+        lighting: 'Arena House + Center Court Spot',
+        broadcast: 'Halftime Studio Desk / Scorebug Loop',
+        promoNotes: 'Escort contestant from Section 104 at :11:00; verify sneakers on court',
+        bandCue: 'Standby for Fight Song if shot is made; otherwise play at :06:00'
+      },
+      {
+        id: 'c-8',
+        phase: 'postgame',
+        trigger: 'Final Buzzer (0:00)',
+        title: 'Final Score & Next Home Game Read',
+        status: 'queued',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'That’s the final buzzer! Your Gettysburg Bullets defeat Franklin & Marshall! Join us back here at Bream Gym this Saturday at 3:00 PM when the Bullets host Swarthmore.',
+        boardRoutes: [
+          { id: 'br-81', slate: '"BULLETS WIN" Final Slate + Next Game Promo', zone: 'Main Board' },
+          { id: 'br-82', slate: 'Final Box Score Graphic', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Mute House Track — Live Pep Band',
+        lighting: 'Victory Strobe Sweep -> Full House',
+        broadcast: 'Postgame Wrap + Final Box Score Graphic',
+        promoNotes: 'Hand out postgame schedule magnets at main exit doors',
+        bandCue: 'PLAY: Gettysburg Fight Song + Alma Mater after handshake line'
+      }
+    ]
+  },
+  {
+    id: 'wbb-jhu-2026',
+    venue: 'Bream Gymnasium',
+    sport: 'Basketball',
+    title: "Women's Basketball vs. Johns Hopkins",
+    shortTitle: "WBB vs. Hopkins",
+    format: 'quarters', // 4x10 Quarters: 5 team fouls/qtr = 2-Shot Bonus
+    tipTime: '5:00 PM',
+    homeTeam: {
+      name: 'Gettysburg Bullets',
+      shortName: 'GETT',
+      roster: [
+        { id: 'wh1', num: '3', name: 'Elena Vance', pos: 'G', fouls: 1, starter: true },
+        { id: 'wh2', num: '10', name: 'Maya Lin', pos: 'G', fouls: 0, starter: true },
+        { id: 'wh3', num: '15', name: 'Claire Bennett', pos: 'F', fouls: 2, starter: true },
+        { id: 'wh4', num: '23', name: 'Sophie Callahan', pos: 'F', fouls: 1, starter: true },
+        { id: 'wh5', num: '30', name: 'Hannah Brooks', pos: 'C', fouls: 0, starter: true },
+        { id: 'wh6', num: '12', name: 'Tessa Morales', pos: 'G', fouls: 1, starter: false },
+        { id: 'wh7', num: '20', name: 'Nora Lindqvist', pos: 'F', fouls: 0, starter: false }
+      ]
+    },
+    awayTeam: {
+      name: 'Johns Hopkins Blue Jays',
+      shortName: 'JHU',
+      roster: [
+        { id: 'wa1', num: '4', name: 'S. Park', pos: 'G', fouls: 1, starter: true },
+        { id: 'wa2', num: '11', name: 'L. Chen', pos: 'G', fouls: 2, starter: true },
+        { id: 'wa3', num: '22', name: 'A. Mercer', pos: 'F', fouls: 0, starter: true },
+        { id: 'wa4', num: '24', name: 'R. Okafor', pos: 'F', fouls: 1, starter: true },
+        { id: 'wa5', num: '35', name: 'M. Kline', pos: 'C', fouls: 2, starter: true }
+      ]
+    },
+    cues: [
+      {
+        id: 'wc-1',
+        phase: 'pregame',
+        trigger: '-03:30 | 4:56 PM',
+        title: 'Anthem & Starting Lineups',
+        status: 'done',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'Ladies and gentlemen, welcome to Bream Gymnasium! Let’s meet the starting five for the Johns Hopkins Blue Jays... And now, YOUR GETTYSBURG BULLETS!',
+        boardRoutes: [
+          { id: 'wbr-1', slate: 'Starter Headshot Cards', zone: 'Main Board' },
+          { id: 'wbr-2', slate: 'Starter Lower Thirds', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Intro Bed + Spot FX',
+        lighting: 'Scene: Intros Blackout + Spot',
+        broadcast: 'Live Floor Cam 1 + Starter Lower Thirds',
+        promoNotes: 'Baseline flags ready',
+        bandCue: 'PLAY: Fight Song after final starter'
+      },
+      {
+        id: 'wc-2',
+        phase: 'ingame',
+        trigger: 'Q1 Media TO (Under 5:00)',
+        title: 'Quarter 1 Media TO — Youth Clinic Salute',
+        status: 'live',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'Bullets fans, direct your attention to center court as we recognize our Gettysburg Youth Basketball Clinic participants!',
+        boardRoutes: [
+          { id: 'wbr-21', slate: 'Live Center Court Cam + Clinic Banner', zone: 'Main Board' },
+          { id: 'wbr-22', slate: 'Youth Clinic Ribbon', zone: 'Ribbon / Fascia' }
+        ],
+        audio: 'Upbeat Family Bed',
+        lighting: 'Full Arena House',
+        broadcast: '60s Break — Show Youth Salute on Stream',
+        promoNotes: '25 youth campers enter from North baseline; clear court at :15 horn',
+        bandCue: 'HOLD — Family audio bed active'
+      },
+      {
+        id: 'wc-3',
+        phase: 'ingame',
+        trigger: 'End of Q1 / Q3 Break',
+        title: 'Quarter Break — Dance Cam',
+        status: 'queued',
+        broadcastRead: false,
+        promoReady: false,
+        paScript:
+          'At the end of the quarter, get on your feet for the Bream Gym Dance Cam!',
+        boardRoutes: [
+          { id: 'wbr-31', slate: 'Crowd Dance Cam Overlay', zone: 'Main Board' }
+        ],
+        audio: 'Dance Mix Stinger',
+        lighting: 'Full Arena House',
+        broadcast: 'Quarter Break Slate (75s)',
+        promoNotes: 'Spotter highlight kids/students on East bleachers',
+        bandCue: 'HOLD — Dance Mix Stinger'
+      }
+    ]
+  },
+  {
+    id: 'fb-muhl-2026',
+    venue: 'Musselman Stadium',
+    sport: 'Football',
+    title: 'Football vs. Muhlenberg (Homecoming)',
+    shortTitle: 'FB vs. Muhlenberg',
+    format: 'quarters',
+    tipTime: '1:00 PM',
+    homeTeam: {
+      name: 'Gettysburg Bullets',
+      shortName: 'GETT',
+      roster: [
+        { id: 'fb1', num: '7', name: 'R. Callahan', pos: 'QB', fouls: 0, starter: true },
+        { id: 'fb2', num: '21', name: 'D. Mercer', pos: 'RB', fouls: 0, starter: true },
+        { id: 'fb3', num: '88', name: 'T. Vance', pos: 'WR', fouls: 0, starter: true },
+        { id: 'fb4', num: '54', name: 'M. Kovacs', pos: 'LB', fouls: 0, starter: true }
+      ]
+    },
+    awayTeam: {
+      name: 'Muhlenberg Mules',
+      shortName: 'MUHL',
+      roster: [
+        { id: 'fba1', num: '12', name: 'J. Carter', pos: 'QB', fouls: 0, starter: true },
+        { id: 'fba2', num: '44', name: 'B. Stone', pos: 'DE', fouls: 0, starter: true }
+      ]
+    },
+    cues: [
+      {
+        id: 'fbc-1',
+        phase: 'pregame',
+        trigger: '-15:00 | 12:45 PM',
+        title: 'Marching Band Pregame Show & Anthem',
+        status: 'done',
+        broadcastRead: true,
+        promoReady: true,
+        paScript:
+          'Ladies and gentlemen, taking the field at Musselman Stadium, the Gettysburg College Bullets Marching Band!',
+        boardRoutes: [
+          { id: 'fbr-1', slate: 'Live Band Wide Cam + Homecoming Crest', zone: 'Main Board' },
+          { id: 'fbr-2', slate: 'Homecoming Welcome Ribbon', zone: 'Ribbon / Fascia' }
+        ],
+        audio: 'Field Wireless Mics 1-4 Open (Mute Press Box Music)',
+        lighting: 'Daylight / Stadium Floods',
+        broadcast: 'Pregame Show Live Feed',
+        promoNotes: 'Color Guard enters from South Endzone gate at -16:00',
+        bandCue: 'PLAY: Full Pregame Show -> National Anthem -> Tunnel Formation'
+      },
+      {
+        id: 'fbc-2',
+        phase: 'ingame',
+        trigger: 'Opponent 3rd Down',
+        title: '3rd Down Defensive Stop Hype',
+        status: 'live',
+        broadcastRead: false,
+        promoReady: true,
+        paScript:
+          'IT’S THIRD DOWN AT MUSSELMAN STADIUM! BULLETS FANS, GET ON YOUR FEET AND MAKE SOME NOISE!',
+        boardRoutes: [
+          { id: 'fbr-21', slate: '3RD DOWN — MAKE NOISE Animation', zone: 'Main Board' },
+          { id: 'fbr-22', slate: 'Orange/Blue Strobe Bar', zone: 'Ribbon / Fascia' }
+        ],
+        audio: 'Mute Press Box Track — Live Band Fanfare',
+        lighting: 'Daylight',
+        broadcast: 'Line of Scrimmage Tight Shot',
+        promoNotes: 'Rally towel wave in West Student Section',
+        bandCue: 'PLAY: "3rd Down Fanfare" — HARD CUT as soon as offense sets!'
+      },
+      {
+        id: 'fbc-3',
+        phase: 'ingame',
+        trigger: 'End of Q1 Break',
+        title: 'Quarter Break — Homecoming Court Recognition',
+        status: 'queued',
+        broadcastRead: true,
+        promoReady: false,
+        paScript:
+          'Between the first and second quarters, please direct your attention to the 50-yard line as we recognize the 2026 Gettysburg Homecoming Court!',
+        boardRoutes: [
+          { id: 'fbr-31', slate: '50-Yard Line Cam + Court Name Lower Thirds', zone: 'Main Board' },
+          { id: 'fbr-32', slate: 'Homecoming Court Graphics', zone: 'Broadcast Feed' }
+        ],
+        audio: 'Ceremonial Underscore Bed (Level -18dB)',
+        lighting: 'Daylight',
+        broadcast: 'Stay Live on Field — Do Not Cut to Break',
+        promoNotes: 'Stage 8 Homecoming Court pairs at 50-yard sideline with :45 left in Q1',
+        bandCue: 'HOLD — Ceremonial audio bed during PA bios; hit fanfare at end'
+      }
+    ]
+  }
+];
+
+const ROLES = [
+  { id: 'producer', label: 'Producer / Master', short: 'Producer', icon: Monitor, desc: 'Full Multi-Dept Control, Clock & Comms' },
+  { id: 'pa', label: 'PA Announcer', short: 'PA', icon: Mic, desc: 'Reads, Lineups, Rosters, Fouls & Timeouts' },
+  { id: 'board', label: 'Board / TV', short: 'Board/TV', icon: Tv, desc: 'Slate → Zone Video Board Routing' },
+  { id: 'musicstats', label: 'Music / Stats', short: 'Music/Stats', icon: BarChart3, desc: 'Audio Cues, Sounders & Live Sub Alerts' },
+  { id: 'promo', label: 'Promo Team', short: 'Promo', icon: Smartphone, desc: 'On-Court Contests & Ready Check-In' },
+  { id: 'band', label: 'Band / Pep Band', short: 'Band', icon: Music, desc: 'Play/Hold Cues & Hard Cut-Offs' },
+  { id: 'broadcast', label: 'Broadcast / Stream', short: 'Broadcast', icon: Radio, desc: 'Commercial Breaks, Mic Opens & Lower Thirds' }
+];
+
+const BOARD_ZONES = [
+  'Main Board',
+  'Ribbon / Fascia',
+  "Scorer's Table LED",
+  'Broadcast Feed',
+  'Aux / Concourse'
+];
+
+const QUICK_PA_NOTES = [
+  'Sub #24 in at next whistle',
+  'Read sponsor tag after free throws',
+  'Shorten media timeout to :30',
+  'Pronunciation check: #21 Ko-WALL-skee',
+  'Hold lineup intro — TV waiting for cue'
+];
+
+const PHASES = [
+  { id: 'all', label: 'All Phases' },
+  { id: 'pregame', label: 'Pregame' },
+  { id: 'ingame', label: 'In-Game Cues' },
+  { id: 'halftime', label: 'Halftime' },
+  { id: 'postgame', label: 'Postgame' }
+];
+
+export default function App() {
+  // Firebase Auth & Cloud Sync State
+  const [user, setUser] = useState(null);
+  const [cloudStatus, setCloudStatus] = useState('connecting'); // 'connecting' | 'synced' | 'error'
+
+  // Launchpad / Navigation State
+  const [showLaunchpad, setShowLaunchpad] = useState(true);
+  const [isNewGameModalOpen, setIsNewGameModalOpen] = useState(false);
+  const [newGameForm, setNewGameForm] = useState({
+    venue: 'Bream Gymnasium',
+    sport: 'Basketball',
+    title: '',
+    shortTitle: '',
+    format: 'halves',
+    tipTime: '7:00 PM',
+    homeName: 'Gettysburg Bullets',
+    homeShort: 'GETT',
+    awayName: '',
+    awayShort: ''
+  });
+
+  // Games & Library State
+  const [games, setGames] = useState(INITIAL_GAMES);
+  const [activeGameId, setActiveGameId] = useState(INITIAL_GAMES[0].id);
+  const [readLibrary, setReadLibrary] = useState(INITIAL_READ_LIBRARY);
+
+  // Connect-As Role State
+  const [activeRole, setActiveRole] = useState('producer'); // 'producer' | 'pa' | 'board' | 'musicstats' | 'promo' | 'band' | 'broadcast'
+  const [isSendNoteOpen, setIsSendNoteOpen] = useState(false);
+  const [noteTarget, setNoteTarget] = useState('pa'); // 'pa' | 'promo' | 'band' | 'board' | 'all'
+  const [noteText, setNoteText] = useState('');
+  const [activeAlert, setActiveAlert] = useState(null); // { id, target, text, sentAt, acknowledged }
+
+  // Cue Editor Modal State
+  const [editingCue, setEditingCue] = useState(null);
+  const [isNewCueModal, setIsNewCueModal] = useState(false);
+
+  // PA Sidecar Roster Tab
+  const [rosterTab, setRosterTab] = useState('home');
+  const [paViewTab, setPaViewTab] = useState('reads'); // 'reads' | 'rosters'
+  const [paSidesFlipped, setPaSidesFlipped] = useState(false); // false = Home Left / Away Right, true = Away Left / Home Right
+
+  // Phase Filter & Reusable Read Library Drawer State
+  const [activePhase, setActivePhase] = useState('all');
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [libraryCategory, setLibraryCategory] = useState('All');
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [insertTargetPhase, setInsertTargetPhase] = useState('ingame');
+
+  // Header Clocks State (Local Clock + Synchronized Countdown Clock)
+  const [clockStr, setClockStr] = useState('');
+  const [countdownSeconds, setCountdownSeconds] = useState(60);
+  const [countdownPresetSeconds, setCountdownPresetSeconds] = useState(60);
+  const [countdownPresetLabel, setCountdownPresetLabel] = useState(':60');
+  const [countdownRunning, setCountdownRunning] = useState(false);
+  const [countdownMode, setCountdownMode] = useState('manual'); // 'manual' | 'pregame'
+  const [allowPaClockControl, setAllowPaClockControl] = useState(false);
+
+  // Roster Paste Import Modal State
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [importSide, setImportSide] = useState('home'); // 'home' | 'away'
+  const [importRawText, setImportRawText] = useState('');
+
+  // Auto-Built Starting Lineup Read State
+  const [lineupSortMode, setLineupSortMode] = useState('position'); // 'position' | 'number'
+  const [lineupReadTab, setLineupReadTab] = useState('both'); // 'both' | 'away' | 'home'
+  const [lineupSyncBanner, setLineupSyncBanner] = useState(false);
+
+  // Dead-Ball Substitution Queue & Handoff State
+  const [subQueue, setSubQueue] = useState([
+    {
+      id: 'sub-initial-1',
+      side: 'home',
+      teamShort: 'GETT',
+      playerIn: {
+        id: 'h8',
+        num: '24',
+        name: 'Devon Ross',
+        pronunciation: 'DEV-on ROSS'
+      },
+      playerOut: {
+        id: 'h4',
+        num: '22',
+        name: 'Liam O’Connor',
+        pronunciation: 'LEE-am oh-KON-ner'
+      },
+      notifyVideo: true,
+      notifyMusic: true,
+      notifyStats: true,
+      queuedAt: '1st Half'
+    }
+  ]);
+  const [announcedSubsLog, setAnnouncedSubsLog] = useState([]);
+  const [showSubsLog, setShowSubsLog] = useState(false);
+  const [subBuilderSide, setSubBuilderSide] = useState('home');
+  const [subBuilderInId, setSubBuilderInId] = useState('');
+  const [subBuilderOutId, setSubBuilderOutId] = useState('');
+  const [subTargetVideo, setSubTargetVideo] = useState(true);
+  const [subTargetMusic, setSubTargetMusic] = useState(true);
+  const [subTargetStats, setSubTargetStats] = useState(true);
+
+  // Manual PA Foul & Timeout State per game
+  const [trackerStateByGame, setTrackerStateByGame] = useState({
+    'mbb-fm-2026': {
+      period: '1st Half',
+      homePeriodFouls: 6,
+      awayPeriodFouls: 8,
+      homeFullUsed: [true, false, false],
+      homeThirtyUsed: [false, false],
+      awayFullUsed: [true, true, false],
+      awayThirtyUsed: [true, false]
+    },
+    'wbb-jhu-2026': {
+      period: 'Q1',
+      homePeriodFouls: 4,
+      awayPeriodFouls: 5,
+      homeFullUsed: [false, false, false],
+      homeThirtyUsed: [true, false],
+      awayFullUsed: [true, false, false],
+      awayThirtyUsed: [false, false]
+    },
+    'fb-muhl-2026': {
+      period: 'Q1',
+      homePeriodFouls: 0,
+      awayPeriodFouls: 0,
+      homeFullUsed: [false, false, false],
+      homeThirtyUsed: [false, false],
+      awayFullUsed: [false, false, false],
+      awayThirtyUsed: [false, false]
+    }
+  });
+
+  // Derived Active Game & Tracker State
+  const activeGame = useMemo(
+    () => games.find((g) => g.id === activeGameId) || games[0] || INITIAL_GAMES[0],
+    [games, activeGameId]
+  );
+
+  const tracker = trackerStateByGame[activeGame.id] || {
+    period: activeGame.format === 'quarters' ? 'Q1' : '1st Half',
+    homePeriodFouls: 0,
+    awayPeriodFouls: 0,
+    homeFullUsed: [false, false, false],
+    homeThirtyUsed: [false, false],
+    awayFullUsed: [false, false, false],
+    awayThirtyUsed: [false, false]
+  };
+
+  // Helpers: Formatting, Bonus Status, Countdown
+  const formatCountdown = (totalSeconds) => {
+    const safe = Math.max(0, Math.floor(totalSeconds || 0));
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const getBonusStatus = (fouls) => {
+    if (activeGame.format === 'quarters') {
+      if (fouls >= 5) return { level: 'double', label: 'DOUBLE BONUS (2)' };
+      if (fouls === 4) return { level: 'warn', label: 'NEXT: BONUS' };
+      return null;
+    }
+    if (fouls >= 10) return { level: 'double', label: 'DOUBLE BONUS (2)' };
+    if (fouls >= 7) return { level: 'single', label: 'BONUS (1+1)' };
+    if (fouls === 6) return { level: 'warn', label: 'NEXT: 1+1' };
+    return null;
+  };
+
+  const canControlClock =
+    activeRole === 'producer' || (activeRole === 'pa' && allowPaClockControl);
+
+  const pregameCountdownSeconds = useMemo(() => {
+    const nextPregame = activeGame.cues.find(
+      (c) => c.phase === 'pregame' && c.status !== 'done'
+    );
+    if (!nextPregame?.trigger) return 0;
+    const match = nextPregame.trigger.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!match) return 0;
+    let hrs = parseInt(match[1], 10);
+    const mins = parseInt(match[2], 10);
+    const ampm = match[3].toUpperCase();
+    if (ampm === 'PM' && hrs < 12) hrs += 12;
+    if (ampm === 'AM' && hrs === 12) hrs = 0;
+    const target = new Date();
+    target.setHours(hrs, mins, 0, 0);
+    const diff = Math.floor((target.getTime() - Date.now()) / 1000);
+    return diff > 0 ? diff : 0;
+  }, [activeGame.cues, clockStr]);
+
+  const displayedCountdownSeconds =
+    countdownMode === 'pregame' ? pregameCountdownSeconds : countdownSeconds;
+  const displayedCountdownLabel =
+    countdownMode === 'pregame' ? 'AUTO: NEXT PREGAME' : `COUNTDOWN (${countdownPresetLabel})`;
+
+  // Roster Starter & Foul Helpers
+  const togglePlayerStarter = (side, playerId) => {
+    const teamKey = side === 'home' ? 'homeTeam' : 'awayTeam';
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const currentStarters = g[teamKey].roster.filter((p) => p.starter).length;
+        const updated = {
+          ...g,
+          [teamKey]: {
+            ...g[teamKey],
+            roster: g[teamKey].roster.map((p) => {
+              if (p.id !== playerId) return p;
+              if (!p.starter && currentStarters >= 5) return p;
+              return { ...p, starter: !p.starter };
+            })
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+  };
+
+  const clearTeamStarters = (side) => {
+    const teamKey = side === 'home' ? 'homeTeam' : 'awayTeam';
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          [teamKey]: {
+            ...g[teamKey],
+            roster: g[teamKey].roster.map((p) => ({ ...p, starter: false }))
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+  };
+
+  const adjustPlayerFoul = (side, playerId, delta) => {
+    const teamKey = side === 'home' ? 'homeTeam' : 'awayTeam';
+    const foulKey = side === 'home' ? 'homePeriodFouls' : 'awayPeriodFouls';
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          [teamKey]: {
+            ...g[teamKey],
+            roster: g[teamKey].roster.map((p) =>
+              p.id === playerId
+                ? { ...p, fouls: Math.max(0, Math.min(5, (p.fouls || 0) + delta)) }
+                : p
+            )
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    updateTracker((t) => ({
+      ...t,
+      [foulKey]: Math.max(0, (t[foulKey] || 0) + delta)
+    }));
+  };
+
+  // Parsed Roster Preview & Apply Handler
+  const parsedImportPreview = useMemo(
+    () => parseRosterText(importRawText, importSide),
+    [importRawText, importSide]
+  );
+
+  const applyImportedRoster = () => {
+    if (parsedImportPreview.length === 0) return;
+    const teamKey = importSide === 'home' ? 'homeTeam' : 'awayTeam';
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          [teamKey]: {
+            ...g[teamKey],
+            roster: parsedImportPreview
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    setImportRawText('');
+    setIsImportModalOpen(false);
+  };
+
+  // Auto-Built Starting Lineups Read Data
+  const generatedLineupData = useMemo(() => {
+    const posRank = (pos) => {
+      const p = (pos || '').toUpperCase();
+      if (p.includes('G')) return 1;
+      if (p.includes('F')) return 2;
+      if (p.includes('C')) return 3;
+      return 4;
+    };
+    const sortStarters = (list) => {
+      const starters = list.filter((p) => p.starter);
+      return [...starters].sort((a, b) => {
+        if (lineupSortMode === 'number') {
+          return (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0);
+        }
+        const diff = posRank(a.pos) - posRank(b.pos);
+        if (diff !== 0) return diff;
+        return (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0);
+      });
+    };
+    const formatLine = (p) => {
+      const parts = [
+        p.height ? expandHeight(p.height) : '',
+        p.classYear ? expandClassYear(p.classYear) : '',
+        p.pos ? expandPosition(p.pos) : '',
+        p.hometown ? `from ${expandHometown(p.hometown)}` : ''
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const pron = p.pronunciation ? ` [${p.pronunciation}]` : '';
+      return `A ${parts}... #${p.num}, ${p.name}${pron}!`;
+    };
+    const awayLines = sortStarters(activeGame.awayTeam.roster).map(formatLine);
+    const homeLines = sortStarters(activeGame.homeTeam.roster).map(formatLine);
+    const fullScript = [
+      `First, for the visiting ${activeGame.awayTeam.name}:`,
+      ...awayLines,
+      '',
+      `And now, the starting lineup for YOUR ${activeGame.homeTeam.name}:`,
+      ...homeLines
+    ].join('\n');
+    return { awayLines, homeLines, fullScript };
+  }, [activeGame.awayTeam, activeGame.homeTeam, lineupSortMode]);
+
+  // 1. Firebase Authentication (RULE 3: Auth before any Firestore listener)
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error('Firebase auth error:', err);
+        setCloudStatus('error');
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Real-Time Firestore Listeners (RULE 1: Strict public data paths)
+  useEffect(() => {
+    if (!user) return;
+    const gamesCol = collection(db, 'artifacts', appId, 'public', 'data', 'games');
+    const unsubGames = onSnapshot(
+      gamesCol,
+      (snapshot) => {
+        if (snapshot.empty) {
+          // Seed initial games to Firestore once
+          INITIAL_GAMES.forEach((g) => {
+            setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'games', g.id), g, { merge: true }).catch(console.error);
+          });
+          setCloudStatus('synced');
+          return;
+        }
+        const loaded = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
+        setGames(loaded);
+        setCloudStatus('synced');
+      },
+      (err) => {
+        console.error('Firestore games listener error:', err);
+        setCloudStatus('error');
+      }
+    );
+
+    const liveStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId);
+    const unsubLive = onSnapshot(
+      liveStateRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (typeof data.countdownSeconds === 'number') setCountdownSeconds(data.countdownSeconds);
+          if (typeof data.countdownPresetSeconds === 'number') setCountdownPresetSeconds(data.countdownPresetSeconds);
+          if (typeof data.countdownRunning === 'boolean') setCountdownRunning(data.countdownRunning);
+          if (data.countdownPresetLabel) setCountdownPresetLabel(data.countdownPresetLabel);
+          if (data.countdownMode) setCountdownMode(data.countdownMode);
+          if (typeof data.allowPaClockControl === 'boolean') setAllowPaClockControl(data.allowPaClockControl);
+          if (data.activeAlert !== undefined) setActiveAlert(data.activeAlert);
+          if (Array.isArray(data.subQueue)) setSubQueue(data.subQueue);
+          if (data.tracker) {
+            setTrackerStateByGame((prev) => ({ ...prev, [activeGameId]: data.tracker }));
+          }
+        }
+      },
+      (err) => console.error('Firestore liveState listener error:', err)
+    );
+
+    return () => {
+      unsubGames();
+      unsubLive();
+    };
+  }, [user, activeGameId]);
+
+  // Helper to sync live state changes to Firestore
+  const pushLiveState = (patch) => {
+    if (!user) return;
+    const liveStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId);
+    setDoc(liveStateRef, patch, { merge: true }).catch((err) =>
+      console.error('Failed to sync liveState:', err)
+    );
+  };
+
+  // Helper to sync game document changes to Firestore
+  const syncGameDoc = (gameObj) => {
+    if (!user || !gameObj?.id) return;
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'games', gameObj.id);
+    setDoc(gameRef, gameObj, { merge: true }).catch((err) =>
+      console.error('Failed to sync game:', err)
+    );
+  };
+
+  // Live Clock Tick
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      setClockStr(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    };
+    updateClock();
+    const interval = setInterval(updateClock, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Countdown Clock Tick (Manual Mode)
+  useEffect(() => {
+    if (countdownMode !== 'manual' || !countdownRunning) return;
+    if (countdownSeconds <= 0) {
+      setCountdownRunning(false);
+      return;
+    }
+    const timer = setInterval(() => {
+      setCountdownSeconds((prev) => {
+        if (prev <= 1) {
+          setCountdownRunning(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [countdownMode, countdownRunning, countdownSeconds]);
+
+  const startCountdownPreset = (secs, label) => {
+    setCountdownMode('manual');
+    setCountdownPresetSeconds(secs);
+    setCountdownSeconds(secs);
+    setCountdownPresetLabel(label);
+    setCountdownRunning(true);
+    pushLiveState({
+      countdownMode: 'manual',
+      countdownPresetSeconds: secs,
+      countdownSeconds: secs,
+      countdownPresetLabel: label,
+      countdownRunning: true
+    });
+  };
+
+  const resetCountdownToPreset = () => {
+    setCountdownMode('manual');
+    setCountdownRunning(false);
+    setCountdownSeconds(countdownPresetSeconds);
+    pushLiveState({
+      countdownMode: 'manual',
+      countdownRunning: false,
+      countdownSeconds: countdownPresetSeconds
+    });
+  };
+  const updateTracker = (updater) => {
+    const nextTracker = typeof updater === 'function' ? updater(tracker) : { ...tracker, ...updater };
+    setTrackerStateByGame((prev) => ({
+      ...prev,
+      [activeGame.id]: nextTracker
+    }));
+    pushLiveState({ tracker: nextTracker });
+  };
+
+  const advancePeriodAndResetFouls = () => {
+    const order =
+      activeGame.format === 'quarters'
+        ? ['Q1', 'Q2', 'Q3', 'Q4', 'OT']
+        : ['1st Half', '2nd Half', 'OT'];
+    const currentIdx = order.indexOf(tracker.period);
+    const nextPeriod = currentIdx >= 0 && currentIdx < order.length - 1 ? order[currentIdx + 1] : 'OT';
+    // NCAA Women's resets every quarter; Men's resets at 2nd Half (carries over to OT)
+    const shouldResetFouls =
+      activeGame.format === 'quarters'
+        ? nextPeriod !== 'OT'
+        : nextPeriod === '2nd Half';
+    updateTracker((t) => ({
+      ...t,
+      period: nextPeriod,
+      homePeriodFouls: shouldResetFouls ? 0 : t.homePeriodFouls,
+      awayPeriodFouls: shouldResetFouls ? 0 : t.awayPeriodFouls
+    }));
+  };
+
+  const addOtTimeout = (side) => {
+    const key = side === 'home' ? 'homeFullUsed' : 'awayFullUsed';
+    updateTracker((t) => ({
+      ...t,
+      [key]: [...t[key], false]
+    }));
+  };
+
+  const addBenchTechnicalFoul = (side) => {
+    const foulKey = side === 'home' ? 'homePeriodFouls' : 'awayPeriodFouls';
+    updateTracker((t) => ({
+      ...t,
+      [foulKey]: t[foulKey] + 1
+    }));
+  };
+
+  // Cue Execution Controls
+  const setCueStatus = (cueId, status) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          cues: g.cues.map((c) => {
+            if (c.id === cueId) return { ...c, status };
+            if (status === 'live' && c.status === 'live') return { ...c, status: 'done' };
+            return c;
+          })
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+  };
+
+  const advanceNextCue = () => {
+    const cues = activeGame.cues;
+    const liveIdx = cues.findIndex((c) => c.status === 'live');
+    const nextQueuedIdx =
+      liveIdx >= 0
+        ? cues.findIndex((c, idx) => idx > liveIdx && c.status === 'queued')
+        : cues.findIndex((c) => c.status === 'queued');
+
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          cues: g.cues.map((c, idx) => {
+            if (idx === liveIdx) return { ...c, status: 'done' };
+            if (idx === nextQueuedIdx) return { ...c, status: 'live' };
+            return c;
+          })
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+  };
+
+  const togglePromoReady = (cueId) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        return {
+          ...g,
+          cues: g.cues.map((c) =>
+            c.id === cueId ? { ...c, promoReady: !c.promoReady } : c
+          )
+        };
+      })
+    );
+  };
+
+  const moveCue = (cueId, direction) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const idx = g.cues.findIndex((c) => c.id === cueId);
+        const newIdx = idx + direction;
+        if (idx < 0 || newIdx < 0 || newIdx >= g.cues.length) return g;
+        const updated = [...g.cues];
+        const [moved] = updated.splice(idx, 1);
+        updated.splice(newIdx, 0, moved);
+        return { ...g, cues: updated };
+      })
+    );
+  };
+
+  const deleteCue = (cueId) => {
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === activeGame.id
+          ? { ...g, cues: g.cues.filter((c) => c.id !== cueId) }
+          : g
+      )
+    );
+  };
+
+  const saveCueModal = (cueData) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        if (isNewCueModal) {
+          return {
+            ...g,
+            cues: [
+              ...g.cues,
+              {
+                ...cueData,
+                id: `cue-${Date.now()}`,
+                status: 'queued',
+                promoReady: false
+              }
+            ]
+          };
+        }
+        return {
+          ...g,
+          cues: g.cues.map((c) => (c.id === cueData.id ? cueData : c))
+        };
+      })
+    );
+    setEditingCue(null);
+    setIsNewCueModal(false);
+  };
+
+  // Insert from Reusable Read Library
+  const insertFromLibrary = (item) => {
+    const newCue = {
+      id: `cue-${Date.now()}`,
+      phase: insertTargetPhase,
+      trigger: item.trigger,
+      title: item.title,
+      status: 'queued',
+      broadcastRead: !!item.broadcastRead,
+      promoReady: false,
+      paScript: item.paScript || '',
+      boardRoutes: (item.boardRoutes || []).map((r, i) => ({
+        ...r,
+        id: `br-${Date.now()}-${i}`
+      })),
+      audio: item.audio || '',
+      lighting: item.lighting || '',
+      broadcast: item.broadcast || '',
+      promoNotes: item.promoNotes || '',
+      bandCue: item.bandCue || ''
+    };
+
+    setGames((prev) =>
+      prev.map((g) =>
+        g.id === activeGame.id ? { ...g, cues: [...g.cues, newCue] } : g
+      )
+    );
+    setIsLibraryOpen(false);
+  };
+
+  // Save current cue to Reusable Library
+  const saveCueToLibrary = (cue) => {
+    const entry = {
+      id: `lib-${Date.now()}`,
+      sport: activeGame.sport,
+      category: 'Saved Template',
+      title: cue.title,
+      trigger: cue.trigger,
+      broadcastRead: !!cue.broadcastRead,
+      paScript: cue.paScript || '',
+      boardRoutes: cue.boardRoutes || [],
+      audio: cue.audio || '',
+      lighting: cue.lighting || '',
+      broadcast: cue.broadcast || '',
+      promoNotes: cue.promoNotes || '',
+      bandCue: cue.bandCue || ''
+    };
+    setReadLibrary((prev) => [entry, ...prev]);
+    setIsLibraryOpen(true);
+  };
+
+  // Send Control Room Note -> Pop-Up Alert
+  const dispatchControlRoomNote = (customMsg = noteText, target = noteTarget) => {
+    if (!customMsg.trim()) return;
+    const alertObj = {
+      id: `alert-${Date.now()}`,
+      target,
+      text: customMsg.trim(),
+      sentAt: clockStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      acknowledged: false
+    };
+    setActiveAlert(alertObj);
+    pushLiveState({ activeAlert: alertObj });
+    setNoteText('');
+    setIsSendNoteOpen(false);
+  };
+
+  const acknowledgeAlert = () => {
+    setActiveAlert((prev) => {
+      const next = prev ? { ...prev, acknowledged: true } : null;
+      pushLiveState({ activeAlert: next });
+      return next;
+    });
+  };
+
+  // Create New Game from Launchpad Wizard
+  const handleCreateNewGame = () => {
+    if (!newGameForm.awayName.trim()) return;
+    const id = `game-${Date.now()}`;
+    const gameTitle =
+      newGameForm.title.trim() ||
+      `${newGameForm.sport} vs. ${newGameForm.awayName.trim()}`;
+    const shortTitle =
+      newGameForm.shortTitle.trim() ||
+      `${newGameForm.homeShort} vs. ${newGameForm.awayShort || newGameForm.awayName.slice(0, 4).toUpperCase()}`;
+
+    const newGame = {
+      id,
+      venue: newGameForm.venue,
+      sport: newGameForm.sport,
+      title: gameTitle,
+      shortTitle,
+      format: newGameForm.format,
+      tipTime: newGameForm.tipTime,
+      homeTeam: {
+        name: newGameForm.homeName,
+        shortName: newGameForm.homeShort,
+        roster: []
+      },
+      awayTeam: {
+        name: newGameForm.awayName.trim(),
+        shortName: (newGameForm.awayShort || newGameForm.awayName.slice(0, 4)).toUpperCase(),
+        roster: []
+      },
+      cues: activeGame.cues.map((c, idx) => ({
+        ...c,
+        id: `c-${Date.now()}-${idx}`,
+        status: idx === 0 ? 'queued' : 'queued',
+        promoReady: false
+      }))
+    };
+
+    setGames((prev) => [newGame, ...prev]);
+    syncGameDoc(newGame);
+    setActiveGameId(id);
+    setIsNewGameModalOpen(false);
+    setShowLaunchpad(false);
+  };
+
+  const pushGeneratedLineupToCue = () => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const targetIdx = g.cues.findIndex(
+          (c) =>
+            c.title.toLowerCase().includes('lineup') ||
+            c.title.toLowerCase().includes('anthem')
+        );
+        if (targetIdx >= 0) {
+          const updatedCues = [...g.cues];
+          updatedCues[targetIdx] = {
+            ...updatedCues[targetIdx],
+            paScript: generatedLineupData.fullScript
+          };
+          return { ...g, cues: updatedCues };
+        }
+        return {
+          ...g,
+          cues: [
+            {
+              id: `cue-lineup-${Date.now()}`,
+              phase: 'pregame',
+              trigger: '-03:30 Pregame',
+              title: 'National Anthem & Starting Lineups',
+              status: 'queued',
+              broadcastRead: true,
+              promoReady: true,
+              paScript: generatedLineupData.fullScript,
+              boardRoutes: [
+                { id: `br-${Date.now()}`, slate: 'Starter Headshot Cards', zone: 'Main Board' }
+              ],
+              audio: 'Anthem -> Intro Beat',
+              lighting: 'Intros Blackout + Spot',
+              broadcast: 'Starter Lower-Third Cards',
+              promoNotes: '',
+              bandCue: 'Fight Song after final starter'
+            },
+            ...g.cues
+          ]
+        };
+      })
+    );
+    setLineupSyncBanner(true);
+    setTimeout(() => setLineupSyncBanner(false), 3000);
+  };
+
+  // Dead-Ball Substitution Queue Handlers
+  const queueSubstitution = (side, playerInObj, playerOutObj = null) => {
+    if (!playerInObj) return;
+    const team = side === 'home' ? activeGame.homeTeam : activeGame.awayTeam;
+    const newSub = {
+      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      side,
+      teamShort: team.shortName,
+      playerIn: {
+        id: playerInObj.id,
+        num: playerInObj.num,
+        name: playerInObj.name,
+        pronunciation: playerInObj.pronunciation || ''
+      },
+      playerOut: playerOutObj
+        ? {
+            id: playerOutObj.id,
+            num: playerOutObj.num,
+            name: playerOutObj.name,
+            pronunciation: playerOutObj.pronunciation || ''
+          }
+        : null,
+      notifyVideo: subTargetVideo,
+      notifyMusic: subTargetMusic,
+      notifyStats: subTargetStats,
+      queuedAt: `${tracker.period} • ${clockStr || 'Live'}`
+    };
+
+    setSubQueue((prev) => [...prev, newSub]);
+    setSubBuilderInId('');
+    setSubBuilderOutId('');
+  };
+
+  const clearReadSubstitution = (subId) => {
+    const target = subQueue.find((s) => s.id === subId);
+    if (target) {
+      setAnnouncedSubsLog((prev) => [
+        {
+          ...target,
+          announcedAt: clockStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        },
+        ...prev
+      ]);
+    }
+    setSubQueue((prev) => prev.filter((s) => s.id !== subId));
+  };
+
+  const toggleTimeoutPip = (side, type, index) => {
+    const key =
+      side === 'home'
+        ? type === 'full'
+          ? 'homeFullUsed'
+          : 'homeThirtyUsed'
+        : type === 'full'
+        ? 'awayFullUsed'
+        : 'awayThirtyUsed';
+
+    updateTracker((t) => {
+      const next = [...t[key]];
+      next[index] = !next[index];
+      return { ...t, [key]: next };
+    });
+  };
+
+  // Filtered Cues by Phase
+  const phaseCues = useMemo(() => {
+    return activeGame.cues.filter(
+      (c) => activePhase === 'all' || c.phase === activePhase
+    );
+  }, [activeGame.cues, activePhase]);
+
+  const liveCue = activeGame.cues.find((c) => c.status === 'live');
+  const nextQueuedCue = useMemo(() => {
+    const liveIdx = activeGame.cues.findIndex((c) => c.status === 'live');
+    if (liveIdx >= 0) {
+      return activeGame.cues.find((c, idx) => idx > liveIdx && c.status === 'queued');
+    }
+    return activeGame.cues.find((c) => c.status === 'queued');
+  }, [activeGame.cues]);
+
+  const homeBonus = getBonusStatus(tracker.homePeriodFouls);
+  const awayBonus = getBonusStatus(tracker.awayPeriodFouls);
+  const periodOptions =
+    activeGame.format === 'quarters'
+      ? ['Q1', 'Q2', 'Q3', 'Q4', 'OT']
+      : ['1st Half', '2nd Half', 'OT'];
+
+  const shouldShowAlertOnCurrentRole =
+    activeAlert &&
+    !activeAlert.acknowledged &&
+    (activeAlert.target === 'all' || activeAlert.target === activeRole);
+
+  const filteredLibrary = useMemo(() => {
+    return readLibrary.filter((item) => {
+      const matchesCat =
+        libraryCategory === 'All' || item.category === libraryCategory;
+      const q = librarySearch.toLowerCase();
+      const matchesSearch =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        item.paScript.toLowerCase().includes(q) ||
+        item.sport.toLowerCase().includes(q);
+      return matchesCat && matchesSearch;
+    });
+  }, [readLibrary, libraryCategory, librarySearch]);
+
+  // Reusable PA Foul & Timeout Sidecar Component
+  const renderPaFoulTimeoutSidecar = () => {
+    const currentTeam = rosterTab === 'home' ? activeGame.homeTeam : activeGame.awayTeam;
+    const isHome = rosterTab === 'home';
+    const fullUsed = isHome ? tracker.homeFullUsed : tracker.awayFullUsed;
+    const thirtyUsed = isHome ? tracker.homeThirtyUsed : tracker.awayThirtyUsed;
+    const periodFouls = isHome ? tracker.homePeriodFouls : tracker.awayPeriodFouls;
+    const bonus = isHome ? homeBonus : awayBonus;
+
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4 shadow-xl">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div>
+            <div className="text-[10px] font-black uppercase tracking-widest text-orange-400">
+              PA Sidecar
+            </div>
+            <h3 className="text-sm font-black text-white">Fouls &amp; Timeouts</h3>
+          </div>
+          <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+            <button
+              onClick={() => setRosterTab('home')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                rosterTab === 'home' ? 'bg-[#043371] text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {activeGame.homeTeam.shortName}
+            </button>
+            <button
+              onClick={() => setRosterTab('away')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                rosterTab === 'away' ? 'bg-[#CC4E00] text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {activeGame.awayTeam.shortName}
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[10px] font-black uppercase text-slate-400">
+              {tracker.period} Team Fouls
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="font-mono text-2xl font-black text-white">{periodFouls}</span>
+              {bonus && (
+                <span
+                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg ${
+                    bonus.level === 'double'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {bonus.label}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <button
+              onClick={() => addBenchTechnicalFoul(rosterTab)}
+              className="px-2 py-1 rounded bg-rose-950/80 hover:bg-rose-800 text-rose-300 border border-rose-500/40 text-[10px] font-black cursor-pointer"
+            >
+              +TECH
+            </button>
+            <button
+              onClick={() => addOtTimeout(rosterTab)}
+              className="px-2 py-1 rounded bg-emerald-950/80 hover:bg-emerald-800 text-emerald-300 border border-emerald-500/40 text-[10px] font-black cursor-pointer"
+            >
+              +1 OT TO
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 px-1">
+          <div>
+            <div className="text-[9px] font-black uppercase text-slate-400 mb-1">Full TOs</div>
+            <div className="flex gap-1.5">
+              {fullUsed.map((used, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => toggleTimeoutPip(rosterTab, 'full', idx)}
+                  className={`w-6 h-6 rounded-full border-2 font-black text-[10px] cursor-pointer ${
+                    used
+                      ? 'bg-slate-800 border-slate-700 text-slate-600 line-through'
+                      : 'bg-emerald-500 border-emerald-300 text-slate-950'
+                  }`}
+                >
+                  F
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="text-[9px] font-black uppercase text-slate-400 mb-1">30s TOs</div>
+            <div className="flex gap-1.5">
+              {thirtyUsed.map((used, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => toggleTimeoutPip(rosterTab, 'thirty', idx)}
+                  className={`w-6 h-6 rounded-full border-2 font-black text-[10px] cursor-pointer ${
+                    used
+                      ? 'bg-slate-800 border-slate-700 text-slate-600 line-through'
+                      : 'bg-amber-400 border-amber-200 text-slate-950'
+                  }`}
+                >
+                  30
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+          {currentTeam.roster.map((player) => (
+            <div
+              key={player.id}
+              className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/80 text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono font-black text-slate-300 w-7">#{player.num}</span>
+                <span className="font-bold text-slate-100 truncate">{player.name}</span>
+              </div>
+              <span className="font-mono font-black text-slate-300">{player.fouls}F</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  // =====================================================================
+  // LAUNCHPAD / LANDING SCREEN (GAME + 7 CONNECT-AS ROLES)
+  // =====================================================================
+  if (showLaunchpad) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 flex items-center justify-center">
+        <div className="max-w-4xl w-full space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#CC4E00] text-white font-black text-lg flex items-center justify-center shadow-xl">
+                GB
+              </div>
+              <div>
+                <h1 className="text-xl md:text-2xl font-black text-white tracking-tight">
+                  Gameday Run of Show
+                </h1>
+                <p className="text-xs text-slate-400">
+                  Real-time synchronized control room • Select game & connect role
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                  cloudStatus === 'synced'
+                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                    : cloudStatus === 'error'
+                    ? 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                    : 'bg-slate-900 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {cloudStatus === 'error' ? <CloudOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
+                {cloudStatus === 'synced' ? 'Cloud Synced' : cloudStatus === 'error' ? 'Offline' : 'Connecting...'}
+              </span>
+              <button
+                onClick={() => setIsNewGameModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> New Game
+              </button>
+            </div>
+          </div>
+
+          {/* Step 1: Select Game */}
+          <div className="space-y-2.5">
+            <div className="text-[11px] font-black uppercase tracking-widest text-slate-400">
+              1. Select Game
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {games.map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => setActiveGameId(g.id)}
+                  className={`text-left p-4 rounded-2xl border transition cursor-pointer ${
+                    activeGameId === g.id
+                      ? 'bg-[#043371] border-[#CC4E00] ring-2 ring-[#CC4E00]/40 shadow-xl'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[10px] font-black uppercase tracking-wider text-orange-300">
+                    {g.venue} • {g.sport}
+                  </div>
+                  <div className="text-sm font-black text-white mt-1">{g.title}</div>
+                  <div className="text-[11px] text-blue-200 mt-1.5">
+                    Tip {g.tipTime} • {g.format === 'quarters' ? 'Quarters' : 'Halves'} • {g.cues?.length || 0} cues
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Step 2: Connect As Role */}
+          <div className="space-y-2.5">
+            <div className="text-[11px] font-black uppercase tracking-widest text-slate-400">
+              2. Connect As
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {ROLES.map((role) => {
+                const Icon = role.icon;
+                return (
+                  <button
+                    key={role.id}
+                    onClick={() => {
+                      setActiveRole(role.id);
+                      setShowLaunchpad(false);
+                    }}
+                    className="p-4 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-[#CC4E00] text-left transition flex flex-col gap-2 cursor-pointer group"
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-slate-950 group-hover:bg-[#CC4E00] text-orange-400 group-hover:text-white flex items-center justify-center transition">
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-black text-white">{role.short}</div>
+                      <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{role.desc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* New Game Wizard Modal */}
+        {isNewGameModalOpen && (
+          <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 className="text-base font-black text-white">New Game Setup</h3>
+                <button
+                  onClick={() => setIsNewGameModalOpen(false)}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-400 mb-1">Venue</label>
+                  <input
+                    value={newGameForm.venue}
+                    onChange={(e) => setNewGameForm({ ...newGameForm, venue: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-400 mb-1">Tip Time</label>
+                  <input
+                    value={newGameForm.tipTime}
+                    onChange={(e) => setNewGameForm({ ...newGameForm, tipTime: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-400 mb-1">Opponent Name</label>
+                  <input
+                    value={newGameForm.awayName}
+                    onChange={(e) => setNewGameForm({ ...newGameForm, awayName: e.target.value })}
+                    placeholder="e.g. Dickinson Red Devils"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-400 mb-1">Opponent Abbr</label>
+                  <input
+                    value={newGameForm.awayShort}
+                    onChange={(e) => setNewGameForm({ ...newGameForm, awayShort: e.target.value })}
+                    placeholder="e.g. DCK"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white uppercase"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-400 mb-1">Game Format</label>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setNewGameForm({ ...newGameForm, format: 'halves' })}
+                      className={`flex-1 py-2 rounded-xl font-bold cursor-pointer ${
+                        newGameForm.format === 'halves' ? 'bg-[#043371] text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      Men&apos;s (Halves • 7/10 Bonus)
+                    </button>
+                    <button
+                      onClick={() => setNewGameForm({ ...newGameForm, format: 'quarters' })}
+                      className={`flex-1 py-2 rounded-xl font-bold cursor-pointer ${
+                        newGameForm.format === 'quarters' ? 'bg-[#043371] text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      Women&apos;s (Quarters • 5 Bonus)
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  onClick={() => setIsNewGameModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleCreateNewGame}
+                  disabled={!newGameForm.awayName.trim()}
+                  className="px-4 py-2 rounded-xl bg-[#CC4E00] disabled:opacity-40 text-xs font-black text-white cursor-pointer"
+                >
+                  Create &amp; Open Game
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans selection:bg-[#CC4E00] selection:text-white">
+      {/* POP-UP CONTROL ROOM ALERT BANNER / MODAL FOR TARGETED ROLE */}
+      {shouldShowAlertOnCurrentRole && (
+        <div className="fixed inset-x-0 top-16 z-50 px-4 flex justify-center animate-bounce">
+          <div className="max-w-2xl w-full bg-gradient-to-r from-[#CC4E00] via-amber-600 to-[#CC4E00] text-white rounded-2xl p-4 shadow-2xl border-2 border-white flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-slate-950/30 flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-amber-100">
+                  <span>Control Room Alert</span>
+                  <span>•</span>
+                  <span>{activeAlert.sentAt}</span>
+                </div>
+                <p className="text-sm md:text-base font-black text-white leading-snug">
+                  {activeAlert.text}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={acknowledgeAlert}
+              className="px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-900 text-white text-xs font-black uppercase tracking-wider shrink-0 flex items-center gap-1.5 shadow-lg cursor-pointer"
+            >
+              <Check className="w-4 h-4" /> Acknowledge
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TOP COLLEGIATE CONTROL ROOM HEADER (SLIM LIVE TIMING FIRST) */}
+      <header className="bg-[#043371] border-b-2 border-[#CC4E00] px-4 py-2.5 shadow-2xl sticky top-0 z-30">
+        <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-4">
+          {/* Compact Game & Role Indicator */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#CC4E00] text-white font-black text-sm flex items-center justify-center shadow-lg ring-1 ring-white/20 shrink-0">
+              GB
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={activeGame.id}
+                  onChange={(e) => setActiveGameId(e.target.value)}
+                  className="bg-slate-950/60 hover:bg-slate-950 text-white font-bold text-xs px-2 py-0.5 rounded-lg border border-white/15 focus:outline-none focus:border-[#CC4E00] cursor-pointer max-w-[200px] truncate"
+                  title="Loaded Game"
+                >
+                  {games.map((g) => (
+                    <option key={g.id} value={g.id} className="bg-slate-900 text-white">
+                      {g.shortTitle} ({g.venue})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={activeRole}
+                  onChange={(e) => setActiveRole(e.target.value)}
+                  className="bg-white/10 hover:bg-white/20 text-orange-300 font-black text-[11px] uppercase tracking-wider px-2 py-0.5 rounded-lg border border-orange-400/30 focus:outline-none cursor-pointer"
+                  title="Active Role View"
+                >
+                  {ROLES.map((role) => (
+                    <option key={role.id} value={role.id} className="bg-slate-900 text-white">
+                      {role.short}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2 mt-1">
+                <span className="text-[10px] font-semibold text-blue-200 truncate">
+                  {activeGame.venue} • {activeGame.sport} • Tip {activeGame.tipTime}
+                </span>
+                <span
+                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
+                    cloudStatus === 'synced'
+                      ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                      : 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                  }`}
+                >
+                  {cloudStatus === 'synced' ? '● Live Sync' : '● Syncing'}
+                </span>
+                <button
+                  onClick={() => setShowLaunchpad(true)}
+                  className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-950/70 hover:bg-slate-950 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                  title="Switch Game or Role"
+                >
+                  <LogOut className="w-2.5 h-2.5" /> Switch
+                </button>
+                {activeAlert && (
+                  <span
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
+                      activeAlert.acknowledged
+                        ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                        : 'bg-amber-500 text-slate-950 border-white animate-pulse'
+                    }`}
+                  >
+                    {activeAlert.acknowledged
+                      ? `✓ ${activeAlert.target.toUpperCase()} Ack`
+                      : `● Alert ${activeAlert.target.toUpperCase()}`}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* CENTER STAGE: LARGE LOCAL CLOCK + LARGE COUNTDOWN CLOCK */}
+          <div className="flex flex-wrap items-center gap-3 md:gap-5">
+            {/* Large Local Clock */}
+            <div className="bg-slate-950/80 border border-white/10 rounded-xl px-4 py-1.5 flex flex-col items-center justify-center min-w-[140px]">
+              <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">
+                Local Time
+              </span>
+              <span className="font-mono text-2xl md:text-3xl font-black text-amber-300 tracking-tight leading-none mt-0.5">
+                {clockStr || '--:--:--'}
+              </span>
+            </div>
+
+            {/* Large Synchronized Countdown Clock */}
+            <div
+              className={`border rounded-xl px-3.5 py-1.5 flex items-center gap-3 transition ${
+                displayedCountdownSeconds === 0 && countdownMode === 'manual'
+                  ? 'bg-rose-950/90 border-rose-400 animate-pulse'
+                  : countdownMode === 'pregame'
+                  ? 'bg-indigo-950/90 border-indigo-400 ring-1 ring-indigo-400/50'
+                  : countdownRunning
+                  ? 'bg-slate-950 border-[#CC4E00] ring-1 ring-[#CC4E00]/50'
+                  : 'bg-slate-950/80 border-white/15'
+              }`}
+            >
+              <div className="flex flex-col items-center min-w-[116px]">
+                <span
+                  className={`text-[9px] font-black uppercase tracking-widest truncate max-w-[130px] ${
+                    countdownMode === 'pregame' ? 'text-indigo-300' : 'text-orange-300'
+                  }`}
+                  title={displayedCountdownLabel}
+                >
+                  {displayedCountdownLabel}
+                </span>
+                <span
+                  className={`font-mono text-2xl md:text-3xl font-black tracking-tight leading-none mt-0.5 ${
+                    displayedCountdownSeconds === 0 && countdownMode === 'manual'
+                      ? 'text-rose-300'
+                      : displayedCountdownSeconds <= 15 && (countdownRunning || countdownMode === 'pregame')
+                      ? 'text-amber-400'
+                      : 'text-white'
+                  }`}
+                >
+                  {formatCountdown(displayedCountdownSeconds)}
+                </span>
+              </div>
+
+              {/* Presets, Pregame Auto Mode & Controls */}
+              {canControlClock ? (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1">
+                    {[
+                      { secs: 30, label: ':30' },
+                      { secs: 60, label: ':60' },
+                      { secs: 75, label: ':75' },
+                      { secs: 900, label: '15m' }
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        onClick={() => startCountdownPreset(preset.secs, preset.label)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-black transition cursor-pointer ${
+                          countdownMode === 'manual' && countdownPresetLabel === preset.label
+                            ? 'bg-[#CC4E00] text-white'
+                            : 'bg-slate-800 hover:bg-[#CC4E00] text-slate-200 hover:text-white'
+                        }`}
+                        title={`Load & immediately start ${preset.label}`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => {
+                        setCountdownRunning(false);
+                        setCountdownMode((m) => (m === 'pregame' ? 'manual' : 'pregame'));
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black transition cursor-pointer ${
+                        countdownMode === 'pregame'
+                          ? 'bg-indigo-500 text-white'
+                          : 'bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white'
+                      }`}
+                      title="Pregame Wall-Clock Mode: auto-countdown to next pregame cue"
+                    >
+                      AUTO
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        if (countdownMode === 'pregame') {
+                          setCountdownMode('manual');
+                          setCountdownSeconds(pregameCountdownSeconds);
+                          setCountdownPresetSeconds(pregameCountdownSeconds);
+                          setCountdownRunning(true);
+                        } else {
+                          setCountdownRunning((r) => !r);
+                        }
+                      }}
+                      className={`flex-1 px-2 py-0.5 rounded text-[10px] font-black uppercase transition cursor-pointer ${
+                        countdownMode === 'pregame'
+                          ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                          : countdownRunning
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      {countdownMode === 'pregame' ? 'Hold' : countdownRunning ? 'Pause' : 'Start'}
+                    </button>
+                    <button
+                      onClick={resetCountdownToPreset}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-300 cursor-pointer"
+                      title={`Reset back to ${countdownPresetLabel} (paused)`}
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                    {activeRole === 'producer' && (
+                      <button
+                        onClick={() => setAllowPaClockControl((v) => !v)}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border transition cursor-pointer ${
+                          allowPaClockControl
+                            ? 'bg-emerald-950 text-emerald-300 border-emerald-500/50'
+                            : 'bg-slate-900 text-slate-400 border-slate-700'
+                        }`}
+                        title="Toggle whether PA Tablet can also control the countdown clock"
+                      >
+                        {allowPaClockControl ? 'PA: ON' : 'PA: LOCK'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 text-[9px] font-black uppercase tracking-wider text-slate-400">
+                  <span>Synced</span>
+                  <span className="text-slate-500">Producer Lock</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Minimal Role-Specific Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            {activeRole === 'producer' && (
+              <>
+                <button
+                  onClick={() => setIsSendNoteOpen(true)}
+                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-2.5 py-2 rounded-xl text-xs font-black shadow flex items-center gap-1.5 transition cursor-pointer"
+                  title="Send Pop-Up Note to PA / Dept"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">NOTE TO PA</span>
+                </button>
+
+                <button
+                  onClick={() => setIsLibraryOpen(true)}
+                  className="bg-slate-950/80 hover:bg-slate-900 text-white border border-white/20 px-2.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  title="Open Reusable Read Library"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-orange-400" />
+                  <span className="hidden xl:inline">Library</span>
+                </button>
+
+                <button
+                  onClick={advanceNextCue}
+                  className="bg-[#CC4E00] hover:bg-[#e05800] text-white px-3 py-2 rounded-xl text-xs font-black tracking-wide shadow-lg flex items-center gap-1 transition cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>NEXT CUE</span>
+                </button>
+              </>
+            )}
+
+            {activeRole === 'pa' && (
+              <button
+                onClick={() =>
+                  dispatchControlRoomNote('Sub #24 entering at next whistle — pronounce "DEV-on Ross"', 'pa')
+                }
+                className="bg-slate-950/80 hover:bg-slate-900 text-amber-300 border border-amber-400/30 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Simulate receiving an urgent pop-up note from Control Room"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>Test Note</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* ACTIVE LIVE CUE STATUS BAR (Shown across all roles) */}
+      {liveCue && (
+        <div className="bg-gradient-to-r from-[#CC4E00]/30 via-slate-900 to-[#043371]/40 border-b border-[#CC4E00]/50 px-4 py-2">
+          <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#CC4E00] text-white font-black uppercase tracking-wider text-[10px] animate-pulse">
+                ● LIVE CUE
+              </span>
+              <span className="font-mono font-bold text-orange-300 bg-slate-950/80 px-2 py-0.5 rounded border border-orange-500/30">
+                {liveCue.trigger}
+              </span>
+              <span className="font-extrabold text-white text-sm">{liveCue.title}</span>
+            </div>
+            {activeRole === 'producer' && (
+              <button
+                onClick={() => setCueStatus(liveCue.id, 'done')}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 font-bold transition cursor-pointer"
+              >
+                Mark Done ✓
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* LIVE DEAD-BALL SUBSTITUTION HANDOFF BANNER FOR VIDEO BOARD, MUSIC & PRODUCER/STATS */}
+      {(activeRole === 'board' || activeRole === 'producer') && subQueue.length > 0 && (
+        <div className="bg-sky-950/90 border-b border-sky-400/50 px-4 py-2.5">
+          <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-500 text-slate-950 font-black uppercase tracking-wider text-[10px] animate-pulse">
+                <ArrowLeftRight className="w-3 h-3" /> PENDING DEAD-BALL SUB ({subQueue.length})
+              </span>
+              {subQueue.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="bg-slate-950/90 border border-sky-400/40 rounded-lg px-2.5 py-1 text-xs flex flex-wrap items-center gap-2"
+                >
+                  <span className="font-black text-sky-300">{sub.teamShort}:</span>
+                  <span className="font-extrabold text-emerald-300">
+                    IN #{sub.playerIn.num} {sub.playerIn.name}
+                  </span>
+                  {sub.playerOut && (
+                    <span className="text-slate-400 font-semibold">
+                      (for #{sub.playerOut.num} {sub.playerOut.name})
+                    </span>
+                  )}
+                  <div className="flex items-center gap-1 text-[10px] font-black">
+                    {sub.notifyVideo && (
+                      <span className="px-1.5 py-0.2 bg-sky-500/20 text-sky-300 rounded">
+                        BOARD GFX
+                      </span>
+                    )}
+                    {sub.notifyMusic && (
+                      <span className="px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded">
+                        AUDIO STING
+                      </span>
+                    )}
+                    {sub.notifyStats && (
+                      <span className="px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded">
+                        STATS
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <span className="text-[11px] font-semibold text-sky-200">
+              Auto-clears when PA reads at dead ball
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ROLE VIEW 1: PA ANNOUNCER TABLET (2-TAB DECLUTTERED LAYOUT)           */}
+      {/* ===================================================================== */}
+      {activeRole === 'pa' && (
+        <main className="max-w-[1600px] mx-auto p-4 space-y-4">
+          {/* PERSISTENT TOP BAR: ACTIVE QUEUED SUBSTITUTIONS (SHOWS ON BOTH TABS) */}
+          {subQueue.length > 0 && (
+            <div className="bg-slate-900 border-2 border-amber-500 rounded-2xl p-3.5 shadow-2xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-400" />
+                  <h2 className="text-xs md:text-sm font-black uppercase tracking-wider text-white">
+                    Pending Dead-Ball Substitutions ({subQueue.length})
+                  </h2>
+                </div>
+                {announcedSubsLog.length > 0 && (
+                  <button
+                    onClick={() => setShowSubsLog(!showSubsLog)}
+                    className="text-[11px] font-bold text-slate-300 hover:text-white bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 cursor-pointer"
+                  >
+                    {showSubsLog ? 'Hide Log' : `Announced (${announcedSubsLog.length})`}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {subQueue.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="bg-slate-950 border border-amber-500/40 rounded-xl p-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-amber-500 text-slate-950">
+                          {sub.teamShort}
+                        </span>
+                        <span className="text-sm font-black text-white">
+                          IN: #{sub.playerIn.num} {sub.playerIn.name}
+                        </span>
+                        {sub.playerIn.pronunciation && (
+                          <span className="font-mono text-xs text-amber-300">
+                            [{sub.playerIn.pronunciation}]
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {sub.playerOut
+                          ? `For #${sub.playerOut.num} ${sub.playerOut.name}`
+                          : 'Checked in at scorer’s table'}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => clearReadSubstitution(sub.id)}
+                      className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase shrink-0 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" /> Read & Clear
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TWO-TAB SWITCHER FOR PA VIEW */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-2xl p-2">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPaViewTab('reads')}
+                className={`px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition flex items-center gap-2 cursor-pointer ${
+                  paViewTab === 'reads'
+                    ? 'bg-[#CC4E00] text-white shadow-lg'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Mic className="w-4 h-4" />
+                <span>Reads & Script</span>
+              </button>
+              <button
+                onClick={() => setPaViewTab('rosters')}
+                className={`px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition flex items-center gap-2 cursor-pointer ${
+                  paViewTab === 'rosters'
+                    ? 'bg-[#043371] text-white shadow-lg ring-1 ring-blue-400/50'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Rosters & Timeouts</span>
+              </button>
+            </div>
+
+            {paViewTab === 'rosters' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={advancePeriodAndResetFouls}
+                  className="px-3 py-2 rounded-xl bg-[#043371] hover:bg-blue-700 text-white border border-blue-400/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  title="Advance Period & apply Men's/Women's foul reset rule"
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  <span>Period: {tracker.period} → Next</span>
+                </button>
+                <button
+                  onClick={() => setPaSidesFlipped((prev) => !prev)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-amber-300 border border-amber-500/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  title="Swap Home & Visitor left/right to match court or bench sides"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>
+                    Swap Sides ({paSidesFlipped ? `${activeGame.awayTeam.shortName} | ${activeGame.homeTeam.shortName}` : `${activeGame.homeTeam.shortName} | ${activeGame.awayTeam.shortName}`})
+                  </span>
+                </button>
+                <button
+                  onClick={() => updateTracker({ homePeriodFouls: 0, awayPeriodFouls: 0 })}
+                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset Team Fouls
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* PA TAB 1: ALL READS & SCRIPT (FULL WIDTH, CLEAN TELEPROMPTER FEEL) */}
+          {paViewTab === 'reads' && (
+            <div className="space-y-4">
+              {/* Active PA Script Hero Card */}
+              <div className="bg-slate-900 border-2 border-[#CC4E00] rounded-2xl p-5 shadow-2xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#CC4E00] text-white text-xs font-black uppercase tracking-wider">
+                      LIVE PA READ
+                    </span>
+                    <span className="font-mono text-xs font-bold text-amber-300 bg-slate-950 px-2.5 py-1 rounded-lg border border-amber-500/30">
+                      {liveCue ? liveCue.trigger : 'Standby'}
+                    </span>
+                    {liveCue?.broadcastRead && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase px-2.5 py-1 rounded-full bg-purple-600/30 text-purple-200 border border-purple-400/40">
+                        <Radio className="w-3.5 h-3.5" /> ON BROADCAST STREAM
+                      </span>
+                    )}
+                  </div>
+                  {liveCue && (
+                    <button
+                      onClick={advanceNextCue}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer"
+                    >
+                      Done → Next Read
+                    </button>
+                  )}
+                </div>
+
+                {liveCue ? (
+                  <div className="mt-4">
+                    <h2 className="text-base font-extrabold text-orange-300 mb-2">
+                      {liveCue.title}
+                    </h2>
+                    <p className="text-xl md:text-3xl leading-relaxed font-semibold text-white bg-slate-950/90 p-6 rounded-2xl border border-slate-800">
+                      {liveCue.paScript || 'No spoken PA script for this cue.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="py-8 text-center text-slate-400 font-semibold">
+                    No cue is currently marked LIVE. Tap any cue below to bring it up.
+                  </div>
+                )}
+              </div>
+
+              {/* On Deck Preview Card */}
+              {nextQueuedCue && (
+                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                        ON DECK
+                      </span>
+                      <span className="font-mono text-xs font-bold text-amber-300">
+                        {nextQueuedCue.trigger}
+                      </span>
+                      <span className="font-bold text-sm text-white">
+                        {nextQueuedCue.title}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => setCueStatus(nextQueuedCue.id, 'live')}
+                      className="px-2.5 py-1 rounded-lg bg-[#043371] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Load Now
+                    </button>
+                  </div>
+                  <p className="text-sm text-slate-300 line-clamp-2">
+                    {nextQueuedCue.paScript || '(Tech-only cue)'}
+                  </p>
+                </div>
+              )}
+
+              {/* Auto-Built Starting Lineups Intro Read */}
+              <div className="bg-slate-900 border border-blue-500/40 rounded-2xl p-4 shadow-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-400" />
+                      <h2 className="text-sm font-black uppercase tracking-wider text-white">
+                        Auto-Built Starting Lineups Read
+                      </h2>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Built from selected <span className="text-amber-400 font-bold">★ Starters</span> ({generatedLineupData.awayLines.length}/5 {activeGame.awayTeam.shortName} • {generatedLineupData.homeLines.length}/5 {activeGame.homeTeam.shortName})
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={() =>
+                        setLineupSortMode(lineupSortMode === 'position' ? 'number' : 'position')
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px] font-bold cursor-pointer"
+                    >
+                      Order: {lineupSortMode === 'position' ? 'G → F → C' : 'Jersey #'}
+                    </button>
+                    <button
+                      onClick={pushGeneratedLineupToCue}
+                      className="px-3 py-1 rounded-lg bg-[#043371] hover:bg-blue-700 text-white text-[11px] font-black shadow cursor-pointer"
+                    >
+                      {lineupSyncBanner ? '✓ Pushed!' : 'Push to Lineup Cue'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm leading-relaxed text-slate-100">
+                  <div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                      Visitor: {activeGame.awayTeam.name}
+                    </div>
+                    {generatedLineupData.awayLines.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {generatedLineupData.awayLines.map((line, i) => (
+                          <li key={i} className="pl-3 border-l-2 border-slate-600">{line}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">Select starters on the Rosters & Timeouts tab.</p>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-orange-400 mb-1.5">
+                      Home: {activeGame.homeTeam.name}
+                    </div>
+                    {generatedLineupData.homeLines.length > 0 ? (
+                      <ul className="space-y-1.5 font-semibold text-white">
+                        {generatedLineupData.homeLines.map((line, i) => (
+                          <li key={i} className="pl-3 border-l-2 border-[#CC4E00]">{line}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">Select starters on the Rosters & Timeouts tab.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Full PA Script Sheet */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-400">
+                    Full PA Script Sheet
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {PHASES.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => setActivePhase(p.id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                          activePhase === p.id
+                            ? 'bg-[#043371] text-white'
+                            : 'bg-slate-950 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {phaseCues
+                    .filter((c) => c.paScript?.trim())
+                    .map((cue) => (
+                      <div
+                        key={cue.id}
+                        onClick={() => setCueStatus(cue.id, 'live')}
+                        className={`p-3 rounded-xl border transition cursor-pointer ${
+                          cue.status === 'live'
+                            ? 'bg-[#CC4E00]/15 border-[#CC4E00]'
+                            : cue.status === 'done'
+                            ? 'bg-slate-950/40 border-slate-800/60 opacity-55'
+                            : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[11px] font-bold text-amber-300 shrink-0">
+                              {cue.trigger}
+                            </span>
+                            <span className="font-bold text-xs text-white truncate">
+                              {cue.title}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-black uppercase text-slate-400 shrink-0">
+                            {cue.status}
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-200 leading-snug">
+                          {cue.paScript}
+                        </p>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PA TAB 2: SIDE-BY-SIDE ROSTERS + TIMEOUT TRACKERS (FLIPPABLE SIDES) */}
+          {paViewTab === 'rosters' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              {(paSidesFlipped ? ['away', 'home'] : ['home', 'away']).map((side) => {
+                const isHome = side === 'home';
+                const team = isHome ? activeGame.homeTeam : activeGame.awayTeam;
+                const periodFouls = isHome ? tracker.homePeriodFouls : tracker.awayPeriodFouls;
+                const bonus = isHome ? homeBonus : awayBonus;
+                const fullUsed = isHome ? tracker.homeFullUsed : tracker.awayFullUsed;
+                const thirtyUsed = isHome ? tracker.homeThirtyUsed : tracker.awayThirtyUsed;
+                const startersCount = team.roster.filter((p) => p.starter).length;
+
+                return (
+                  <section
+                    key={side}
+                    className={`bg-slate-900 border rounded-2xl shadow-2xl overflow-hidden ${
+                      isHome ? 'border-blue-500/40' : 'border-slate-700'
+                    }`}
+                  >
+                    {/* Team Header + Timeout Tracker & Team Fouls */}
+                    <div
+                      className={`px-4 py-3 border-b border-white/10 space-y-3 ${
+                        isHome ? 'bg-[#043371]' : 'bg-slate-800'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-black uppercase tracking-widest text-blue-200">
+                            {isHome ? 'HOME TEAM' : 'VISITOR TEAM'}
+                          </div>
+                          <h2 className="text-base md:text-lg font-black text-white">
+                            {team.name}
+                          </h2>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setImportSide(side);
+                            setIsImportModalOpen(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#CC4E00] hover:bg-[#e05800] text-white text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" /> Import
+                        </button>
+                      </div>
+
+                      {/* Timeout Tracker + Period Fouls Strip */}
+                      <div className="bg-slate-950/75 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-3 border border-white/10">
+                        <div className="flex items-center gap-3">
+                          <div>
+                            <div className="text-[9px] font-black uppercase text-slate-400">
+                              Full TOs
+                            </div>
+                            <div className="flex gap-1.5 mt-1">
+                              {fullUsed.map((used, idx) => (
+                                <button
+                                  key={idx}
+                                  onClick={() => toggleTimeoutPip(side, 'full', idx)}
+                                  className={`w-6 h-6 rounded-full border-2 font-black text-[10px] transition cursor-pointer ${
+                                    used
+                                      ? 'bg-slate-800 border-slate-700 text-slate-600 line-through'
+                                      : 'bg-emerald-500 border-emerald-300 text-slate-950 shadow'
+                                  }`}
+                                  title={used ? 'Timeout Used (tap to restore)' : 'Full Timeout Available'}
+                                >
+                                  F
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[9px] font-black uppercase text-slate-400">
+                              30s TOs
+                            </div>
+                            <div className="flex gap-1.5 mt-1">
+                              {thirtyUsed.map((used, idx) => (
+                                <button
+                                  key={idx}
+                                  onClick={() => toggleTimeoutPip(side, 'thirty', idx)}
+                                  className={`w-6 h-6 rounded-full border-2 font-black text-[10px] transition cursor-pointer ${
+                                    used
+                                      ? 'bg-slate-800 border-slate-700 text-slate-600 line-through'
+                                      : 'bg-amber-400 border-amber-200 text-slate-950 shadow'
+                                  }`}
+                                  title={used ? '30s Timeout Used (tap to restore)' : '30s Timeout Available'}
+                                >
+                                  30
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {activeGame.sport === 'Basketball' && (
+                          <div className="flex items-center gap-2">
+                            <div className="text-right">
+                              <div className="text-[9px] font-black uppercase text-slate-400">
+                                {tracker.period} Fouls
+                              </div>
+                              <div className="font-mono text-xl font-black text-white leading-none">
+                                {periodFouls}
+                              </div>
+                            </div>
+                            {bonus && (
+                              <span
+                                className={`text-[10px] font-black uppercase px-2 py-1 rounded-lg ${
+                                  bonus.level === 'double'
+                                    ? 'bg-rose-600 text-white'
+                                    : bonus.level === 'single'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                }`}
+                              >
+                                {bonus.label}
+                              </span>
+                            )}
+                            <button
+                              onClick={() => addBenchTechnicalFoul(side)}
+                              className="px-1.5 py-1 rounded bg-rose-950/80 hover:bg-rose-800 text-rose-300 border border-rose-500/40 text-[9px] font-black cursor-pointer"
+                              title="Add Bench / Technical Foul (counts toward team fouls)"
+                            >
+                              +TECH
+                            </button>
+                            <button
+                              onClick={() => addOtTimeout(side)}
+                              className="px-1.5 py-1 rounded bg-emerald-950/80 hover:bg-emerald-800 text-emerald-300 border border-emerald-500/40 text-[9px] font-black cursor-pointer"
+                              title="Add +1 Overtime Full Timeout"
+                            >
+                              +1 OT
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Team Roster List */}
+                    <div className="p-3 space-y-1.5">
+                      <div className="flex items-center justify-between px-1 pb-1">
+                        <span className="text-[11px] font-black uppercase text-slate-400">
+                          Starters: <span className="text-amber-400">{startersCount}/5 ★</span>
+                        </span>
+                        {startersCount > 0 && (
+                          <button
+                            onClick={() => clearTeamStarters(side)}
+                            className="text-[10px] font-bold text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            Clear ★
+                          </button>
+                        )}
+                      </div>
+
+                      {team.roster.map((player) => {
+                        const isFouledOut = player.fouls >= 5;
+                        const isFoulTrouble = player.fouls === 4;
+                        const isAlreadyQueuedIn = subQueue.some(
+                          (s) => s.side === side && s.playerIn.id === player.id
+                        );
+
+                        return (
+                          <div
+                            key={player.id}
+                            className={`flex items-center justify-between px-2.5 py-2 rounded-xl border transition ${
+                              isFouledOut
+                                ? 'bg-rose-950/40 border-rose-500/40 opacity-75'
+                                : isFoulTrouble
+                                ? 'bg-amber-950/30 border-amber-500/40'
+                                : player.starter
+                                ? 'bg-slate-950 border-blue-500/35'
+                                : 'bg-slate-950/70 border-slate-800/90'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <button
+                                onClick={() => togglePlayerStarter(side, player.id)}
+                                className={`text-base leading-none cursor-pointer ${
+                                  player.starter
+                                    ? 'text-amber-400'
+                                    : 'text-slate-700 hover:text-slate-400'
+                                }`}
+                                title={player.starter ? 'Starter Selected' : 'Set as Starter'}
+                              >
+                                ★
+                              </button>
+                              <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-slate-800 text-white w-8 text-center shrink-0">
+                                #{player.num}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-bold text-slate-100 truncate">
+                                    {player.name}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 shrink-0">
+                                    {player.pos}
+                                  </span>
+                                </div>
+                                {player.pronunciation && (
+                                  <div className="text-[10px] font-mono text-amber-300/90 truncate">
+                                    [{player.pronunciation}]
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                              <button
+                                onClick={() => queueSubstitution(side, player, null)}
+                                disabled={isAlreadyQueuedIn}
+                                className={`px-2 h-7 rounded text-[10px] font-black uppercase cursor-pointer ${
+                                  isAlreadyQueuedIn
+                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                    : 'bg-slate-800 hover:bg-[#CC4E00] text-slate-200 hover:text-white'
+                                }`}
+                              >
+                                {isAlreadyQueuedIn ? 'QUEUED' : '+ SUB'}
+                              </button>
+
+                              {activeGame.sport === 'Basketball' && (
+                                <>
+                                  <span
+                                    className={`font-mono text-xs font-black w-5 text-center ${
+                                      isFouledOut
+                                        ? 'text-rose-400'
+                                        : isFoulTrouble
+                                        ? 'text-amber-400'
+                                        : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {player.fouls}
+                                  </span>
+                                  <div className="flex items-center gap-0.5">
+                                    <button
+                                      onClick={() => adjustPlayerFoul(side, player.id, -1)}
+                                      disabled={player.fouls === 0}
+                                      className="w-6 h-7 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold disabled:opacity-30 cursor-pointer"
+                                    >
+                                      -
+                                    </button>
+                                    <button
+                                      onClick={() => adjustPlayerFoul(side, player.id, 1)}
+                                      disabled={player.fouls >= 5}
+                                      className="px-2 h-7 rounded bg-[#043371] hover:bg-blue-700 text-white text-[10px] font-black disabled:opacity-30 cursor-pointer"
+                                    >
+                                      +F
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ROLE VIEW 2: PROMO TEAM (PHONE-FIRST MOBILE LAYOUT)                   */}
+      {/* ===================================================================== */}
+      {activeRole === 'promo' && (
+        <main className="max-w-md mx-auto p-4 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-orange-400 text-xs font-black uppercase tracking-wider">
+              <Smartphone className="w-4 h-4" /> On-Court Promo & Marketing Feed
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Tap <strong className="text-white">READY ON COURT</strong> once contestants/props are staged so Control Room sees green.
+            </p>
+          </div>
+
+          {activeGame.cues
+            .filter((c) => c.promoNotes?.trim())
+            .map((cue) => (
+              <div
+                key={cue.id}
+                className={`rounded-2xl border p-4 space-y-3 ${
+                  cue.status === 'live'
+                    ? 'bg-slate-900 border-[#CC4E00] ring-2 ring-[#CC4E00]/40'
+                    : cue.status === 'done'
+                    ? 'bg-slate-900/40 border-slate-800 opacity-60'
+                    : 'bg-slate-900 border-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-black px-2.5 py-1 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
+                    {cue.trigger}
+                  </span>
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-[#043371] text-blue-200">
+                    {cue.phase}
+                  </span>
+                </div>
+
+                <h3 className="text-base font-black text-white">{cue.title}</h3>
+
+                <div className="bg-slate-950/90 border-l-4 border-orange-500 p-3 rounded-r-xl text-sm text-slate-100 font-medium leading-relaxed">
+                  {cue.promoNotes || 'Follow PA cue on court'}
+                </div>
+
+                <button
+                  onClick={() => togglePromoReady(cue.id)}
+                  className={`w-full py-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition cursor-pointer ${
+                    cue.promoReady
+                      ? 'bg-emerald-600 text-white shadow-lg'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {cue.promoReady ? 'READY ON COURT ✓' : 'TAP WHEN STAGED / READY'}
+                </button>
+              </div>
+            ))}
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ROLE VIEW 3: BAND / PEP BAND (PLAY / HOLD & HARD CUT-OFFS)            */}
+      {/* ===================================================================== */}
+      {activeRole === 'band' && (
+        <main className="max-w-3xl mx-auto p-4 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
+            <div>
+              <div className="flex items-center gap-2 text-amber-400 text-xs font-black uppercase tracking-wider">
+                <Music className="w-4 h-4" /> Band & Pep Band Cue Sheet
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Synchronized with PA & House Audio so live band hits never collide with recorded tracks or reads.
+              </p>
+            </div>
+          </div>
+          {phaseCues
+            .filter((c) => c.bandCue?.trim())
+            .map((cue) => {
+            const isHold = cue.bandCue?.toUpperCase().startsWith('HOLD') || cue.bandCue?.toUpperCase().startsWith('TACET');
+            return (
+              <div
+                key={cue.id}
+                className={`rounded-2xl border p-4 ${
+                  cue.status === 'live'
+                    ? 'bg-slate-900 border-[#CC4E00] ring-2 ring-[#CC4E00]/40'
+                    : 'bg-slate-900/90 border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
+                      {cue.trigger}
+                    </span>
+                    <span className="font-extrabold text-sm text-white">{cue.title}</span>
+                  </div>
+                  <span
+                    className={`text-[11px] font-black px-2.5 py-0.5 rounded-full uppercase ${
+                      isHold
+                        ? 'bg-rose-600/25 text-rose-300 border border-rose-500/40'
+                        : 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/40'
+                    }`}
+                  >
+                    {isHold ? 'HOLD / TACET' : 'BAND PLAY'}
+                  </span>
+                </div>
+
+                <div className="bg-slate-950/90 rounded-xl p-3 border border-slate-800 text-sm font-bold text-slate-100">
+                  {cue.bandCue || 'Standby — follow conductor'}
+                </div>
+              </div>
+            );
+          })}
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ROLE VIEW: MUSIC / STATS & BROADCAST (STRICT BLANK-FIELD FILTERING)   */}
+      {/* ===================================================================== */}
+      {activeRole === 'musicstats' && (
+        <main className="max-w-3xl mx-auto p-4 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-emerald-400 text-xs font-black uppercase tracking-wider">
+              <BarChart3 className="w-4 h-4" /> Music / Audio &amp; Stats Cue Sheet
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Audio beds, stingers, and live dead-ball sub alerts (blank audio cues are hidden).
+            </p>
+          </div>
+          {phaseCues
+            .filter((c) => c.audio?.trim())
+            .map((cue) => (
+              <div
+                key={cue.id}
+                className={`rounded-2xl border p-4 ${
+                  cue.status === 'live'
+                    ? 'bg-slate-900 border-[#CC4E00] ring-2 ring-[#CC4E00]/40'
+                    : 'bg-slate-900/90 border-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
+                    {cue.trigger}
+                  </span>
+                  <span className="font-extrabold text-sm text-white">{cue.title}</span>
+                </div>
+                <div className="bg-emerald-950/30 border border-emerald-500/25 rounded-xl p-3 text-sm font-bold text-emerald-100">
+                  {cue.audio}
+                </div>
+              </div>
+            ))}
+        </main>
+      )}
+
+      {activeRole === 'broadcast' && (
+        <main className="max-w-3xl mx-auto p-4 space-y-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-purple-400 text-xs font-black uppercase tracking-wider">
+              <Radio className="w-4 h-4" /> Broadcast / Stream Cue Sheet
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Commercial breaks, simulcast mic opens, and lower-third triggers.
+            </p>
+          </div>
+          {phaseCues
+            .filter((c) => c.broadcast?.trim() || c.broadcastRead)
+            .map((cue) => (
+              <div
+                key={cue.id}
+                className={`rounded-2xl border p-4 space-y-2 ${
+                  cue.status === 'live'
+                    ? 'bg-slate-900 border-[#CC4E00] ring-2 ring-[#CC4E00]/40'
+                    : 'bg-slate-900/90 border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
+                      {cue.trigger}
+                    </span>
+                    <span className="font-extrabold text-sm text-white">{cue.title}</span>
+                  </div>
+                  {cue.broadcastRead && (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-purple-600/30 text-purple-200 border border-purple-400/40">
+                      Simulcast PA Read
+                    </span>
+                  )}
+                </div>
+                {cue.broadcast && (
+                  <div className="bg-purple-950/30 border border-purple-500/25 rounded-xl p-3 text-sm font-bold text-purple-100">
+                    {cue.broadcast}
+                  </div>
+                )}
+              </div>
+            ))}
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ROLE VIEW 4 & 5: PRODUCER MASTER & VIDEO BOARD / BROADCAST            */}
+      {/* ===================================================================== */}
+      {(activeRole === 'producer' || activeRole === 'board') && (
+        <div className="max-w-[1600px] mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className={activeRole === 'producer' ? 'lg:col-span-8 space-y-4' : 'lg:col-span-12 space-y-4'}>
+            {/* Phase Filter & Add Cue Toolbar */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PHASES.map((phase) => {
+                  const count =
+                    phase.id === 'all'
+                      ? activeGame.cues.length
+                      : activeGame.cues.filter((c) => c.phase === phase.id).length;
+                  return (
+                    <button
+                      key={phase.id}
+                      onClick={() => setActivePhase(phase.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                        activePhase === phase.id
+                          ? 'bg-[#043371] text-white ring-1 ring-blue-400/50 shadow'
+                          : 'bg-slate-950/70 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{phase.label}</span>
+                      <span className="text-[10px] px-1.5 rounded-full bg-slate-800 text-slate-300">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeRole === 'producer' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setIsLibraryOpen(true)}
+                    className="bg-slate-800 hover:bg-slate-700 text-orange-300 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>+ From Library</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setIsNewCueModal(true);
+                      setEditingCue({
+                        phase: activePhase === 'all' ? 'ingame' : activePhase,
+                        trigger: 'Media TO / Dead Ball',
+                        title: '',
+                        broadcastRead: false,
+                        paScript: '',
+                        boardRoutes: [{ id: `br-${Date.now()}`, slate: '', zone: 'Main Board' }],
+                        audio: '',
+                        lighting: '',
+                        broadcast: '',
+                        promoNotes: '',
+                        bandCue: ''
+                      });
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Cue</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Cues List */}
+            <div className="space-y-3">
+              {phaseCues
+                .filter((cue) => activeRole !== 'board' || (cue.boardRoutes && cue.boardRoutes.length > 0))
+                .map((cue, index) => {
+                const isLive = cue.status === 'live';
+                const isDone = cue.status === 'done';
+                const isSkip = cue.status === 'skip';
+
+                return (
+                  <div
+                    key={cue.id}
+                    className={`rounded-2xl border transition-all duration-200 p-4 ${
+                      isLive
+                        ? 'bg-slate-900 border-[#CC4E00] ring-2 ring-[#CC4E00]/40 shadow-xl'
+                        : isDone || isSkip
+                        ? 'bg-slate-900/40 border-slate-800/80 opacity-65 hover:opacity-95'
+                        : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 shadow-md'
+                    }`}
+                  >
+                    {/* Card Header */}
+                    <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-[#043371] text-blue-200">
+                          {cue.phase}
+                        </span>
+                        <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
+                          {cue.trigger}
+                        </span>
+                        <h3 className="font-extrabold text-sm md:text-base text-white">
+                          {cue.title}
+                        </h3>
+                        {cue.broadcastRead && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-purple-600/25 text-purple-300 border border-purple-500/40">
+                            <Radio className="w-3 h-3" /> Stream Simulcast
+                          </span>
+                        )}
+                        {cue.promoNotes && (
+                          <span
+                            className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                              cue.promoReady
+                                ? 'bg-emerald-600/25 text-emerald-300 border-emerald-500/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            {cue.promoReady ? 'Promo Ready ✓' : 'Promo Staging'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Controls */}
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => setCueStatus(cue.id, 'live')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition flex items-center gap-1 cursor-pointer ${
+                            isLive
+                              ? 'bg-[#CC4E00] text-white shadow'
+                              : 'bg-slate-800 hover:bg-[#CC4E00]/80 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          <Play className="w-3 h-3 fill-current" /> LIVE
+                        </button>
+                        <button
+                          onClick={() => setCueStatus(cue.id, isDone ? 'queued' : 'done')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer ${
+                            isDone
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-800 hover:bg-emerald-600/30 text-slate-300'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> DONE
+                        </button>
+                        <button
+                          onClick={() => setCueStatus(cue.id, isSkip ? 'queued' : 'skip')}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                            isSkip
+                              ? 'bg-slate-600 text-white'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-400'
+                          }`}
+                        >
+                          SKIP
+                        </button>
+
+                        {activeRole === 'producer' && (
+                          <>
+                            <div className="w-px h-5 bg-slate-800 mx-1" />
+                            <button
+                              onClick={() => saveCueToLibrary(cue)}
+                              className="p-1 rounded bg-slate-800/80 hover:bg-orange-600 text-slate-300 hover:text-white cursor-pointer"
+                              title="Save Cue to Reusable Read Library"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => moveCue(cue.id, -1)}
+                              disabled={index === 0}
+                              className="p-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => moveCue(cue.id, 1)}
+                              disabled={index === phaseCues.length - 1}
+                              className="p-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-400 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                setIsNewCueModal(false);
+                                setEditingCue({
+                                  ...cue,
+                                  boardRoutes: cue.boardRoutes || []
+                                });
+                              }}
+                              className="p-1 rounded bg-slate-800/80 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => deleteCue(cue.id)}
+                              className="p-1 rounded bg-slate-800/80 hover:bg-rose-600 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Structured Video Board Routing (Slate -> Zone) */}
+                    {cue.boardRoutes && cue.boardRoutes.length > 0 && (
+                      <div className="mt-3 bg-sky-950/30 border border-sky-500/30 rounded-xl p-3">
+                        <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-sky-400 mb-2">
+                          <Tv className="w-3.5 h-3.5" /> Video Board & Broadcast Routing (Slate → Zone)
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {cue.boardRoutes.map((route) => (
+                            <div
+                              key={route.id}
+                              className="bg-slate-950/90 border border-sky-500/20 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="font-bold text-sky-100 truncate">
+                                {route.slate}
+                              </span>
+                              <span className="shrink-0 text-[10px] font-black uppercase px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30">
+                                → {route.zone}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* PA Script (Producer View) */}
+                    {activeRole === 'producer' && cue.paScript && (
+                      <div className="mt-2.5 bg-slate-950/80 border-l-4 border-[#CC4E00] rounded-r-xl px-3 py-2">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-orange-400">
+                          PA Copy
+                        </div>
+                        <p className="text-xs md:text-sm text-slate-200 leading-snug mt-0.5">
+                          “{cue.paScript}”
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Audio, Lighting, Broadcast & Band Compact Chips */}
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+                      {cue.audio && (
+                        <div className="bg-emerald-950/30 border border-emerald-500/25 rounded-xl p-2">
+                          <div className="flex items-center gap-1 text-[10px] font-black uppercase text-emerald-400">
+                            <Volume2 className="w-3 h-3" /> Audio
+                          </div>
+                          <div className="text-xs font-semibold text-emerald-100 mt-0.5">
+                            {cue.audio}
+                          </div>
+                        </div>
+                      )}
+
+                      {cue.lighting && (
+                        <div className="bg-amber-950/30 border border-amber-500/25 rounded-xl p-2">
+                          <div className="flex items-center gap-1 text-[10px] font-black uppercase text-amber-400">
+                            <Lightbulb className="w-3 h-3" /> Lighting
+                          </div>
+                          <div className="text-xs font-semibold text-amber-100 mt-0.5">
+                            {cue.lighting}
+                          </div>
+                        </div>
+                      )}
+
+                      {cue.broadcast && (
+                        <div className="bg-purple-950/30 border border-purple-500/25 rounded-xl p-2">
+                          <div className="flex items-center gap-1 text-[10px] font-black uppercase text-purple-400">
+                            <Radio className="w-3 h-3" /> Broadcast
+                          </div>
+                          <div className="text-xs font-semibold text-purple-100 mt-0.5">
+                            {cue.broadcast}
+                          </div>
+                        </div>
+                      )}
+
+                      {cue.bandCue && (
+                        <div className="bg-indigo-950/30 border border-indigo-500/25 rounded-xl p-2">
+                          <div className="flex items-center gap-1 text-[10px] font-black uppercase text-indigo-300">
+                            <Music className="w-3 h-3" /> Band
+                          </div>
+                          <div className="text-xs font-semibold text-indigo-100 mt-0.5">
+                            {cue.bandCue}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Producer View Right Sidecar */}
+          {activeRole === 'producer' && (
+            <aside className="lg:col-span-4 lg:sticky lg:top-28">
+              {renderPaFoulTimeoutSidecar()}
+            </aside>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 1: SEND NOTE TO PA / DEPARTMENT POP-UP COMMS                    */}
+      {/* ===================================================================== */}
+      {isSendNoteOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Send className="w-4 h-4 text-amber-400" />
+                <h3 className="text-base font-black text-white">
+                  Send Pop-Up Note to Floor / Booth
+                </h3>
+              </div>
+              <button
+                onClick={() => setIsSendNoteOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                Target Device / Role
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'pa', label: 'PA Tablet' },
+                  { id: 'promo', label: 'Promo Mobile' },
+                  { id: 'band', label: 'Band' },
+                  { id: 'board', label: 'Video Board' },
+                  { id: 'all', label: 'All Devices' }
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setNoteTarget(t.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                      noteTarget === t.id
+                        ? 'bg-[#CC4E00] text-white'
+                        : 'bg-slate-950 text-slate-300 border border-slate-800'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                Quick Control Room Presets
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PA_NOTES.map((preset) => (
+                  <button
+                    key={preset}
+                    onClick={() => setNoteText(preset)}
+                    className="text-left text-[11px] bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 px-2.5 py-1 rounded-lg cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Message
+              </label>
+              <textarea
+                rows={2}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Type urgent note to pop up on target tablet..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setIsSendNoteOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => dispatchControlRoomNote()}
+                disabled={!noteText.trim()}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-black shadow cursor-pointer"
+              >
+                Push Pop-Up Alert Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 2: REUSABLE READ & CUE LIBRARY DRAWER                           */}
+      {/* ===================================================================== */}
+      {isLibraryOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex justify-end">
+          <div className="bg-slate-900 border-l border-slate-700 max-w-xl w-full h-full p-5 shadow-2xl flex flex-col justify-between overflow-y-auto">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-orange-400" />
+                  <div>
+                    <h3 className="text-base font-black text-white">
+                      Reusable Read & Cue Library
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Insert recurring sponsor reads, intros & promos into {activeGame.shortTitle}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsLibraryOpen(false)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Target Phase Selector + Search */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Insert Into Phase
+                  </label>
+                  <select
+                    value={insertTargetPhase}
+                    onChange={(e) => setInsertTargetPhase(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+                  >
+                    <option value="pregame">Pregame</option>
+                    <option value="ingame">In-Game Cues</option>
+                    <option value="halftime">Halftime</option>
+                    <option value="postgame">Postgame</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Search Library
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={librarySearch}
+                      onChange={(e) => setLibrarySearch(e.target.value)}
+                      placeholder="Sponsor, anthem, 3rd down..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Library Items */}
+              <div className="space-y-2.5">
+                {filteredLibrary.map((item) => (
+                  <div
+                    key={item.id}
+                    className="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-[#043371] text-blue-200">
+                            {item.sport}
+                          </span>
+                          <span className="text-[10px] font-bold text-orange-300">
+                            {item.category}
+                          </span>
+                        </div>
+                        <h4 className="font-extrabold text-sm text-white mt-1">
+                          {item.title}
+                        </h4>
+                      </div>
+                      <button
+                        onClick={() => insertFromLibrary(item)}
+                        className="px-3 py-1.5 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] text-white text-xs font-black shrink-0 cursor-pointer"
+                      >
+                        + Insert
+                      </button>
+                    </div>
+
+                    {item.paScript && (
+                      <p className="text-xs text-slate-300 line-clamp-2 italic">
+                        “{item.paScript}”
+                      </p>
+                    )}
+
+                    {item.boardRoutes?.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {item.boardRoutes.map((r) => (
+                          <span
+                            key={r.id}
+                            className="text-[10px] bg-sky-950/60 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded"
+                          >
+                            {r.slate} → {r.zone}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 3: ADD / EDIT CUE WITH STRUCTURED SLATE -> ZONE ROUTING         */}
+      {/* ===================================================================== */}
+      {editingCue && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-black text-white">
+                {isNewCueModal ? 'Add New Gameday Cue' : 'Edit Gameday Cue'}
+              </h3>
+              <button
+                onClick={() => {
+                  setEditingCue(null);
+                  setIsNewCueModal(false);
+                }}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Game Phase
+                </label>
+                <select
+                  value={editingCue.phase}
+                  onChange={(e) => setEditingCue({ ...editingCue, phase: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+                >
+                  <option value="pregame">Pregame</option>
+                  <option value="ingame">In-Game Cues</option>
+                  <option value="halftime">Halftime</option>
+                  <option value="postgame">Postgame</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Trigger / Anchor
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.trigger}
+                  onChange={(e) => setEditingCue({ ...editingCue, trigger: e.target.value })}
+                  placeholder="e.g. Media TO (Under 16:00)"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-amber-300"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex-1 min-w-[200px]">
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Cue Title
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.title}
+                  onChange={(e) => setEditingCue({ ...editingCue, title: e.target.value })}
+                  placeholder="e.g. First Media Timeout Sponsor Read"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-purple-300 pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!!editingCue.broadcastRead}
+                  onChange={(e) =>
+                    setEditingCue({ ...editingCue, broadcastRead: e.target.checked })
+                  }
+                  className="accent-purple-500"
+                />
+                <span>Stream Simulcast Read</span>
+              </label>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-orange-400 mb-1">
+                PA Announcer Script
+              </label>
+              <textarea
+                rows={3}
+                value={editingCue.paScript || ''}
+                onChange={(e) => setEditingCue({ ...editingCue, paScript: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            {/* Structured Slate -> Zone Routing */}
+            <div className="bg-sky-950/25 border border-sky-500/30 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-black uppercase text-sky-400">
+                  Video Board & Broadcast Routing (Slate → Zone)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingCue({
+                      ...editingCue,
+                      boardRoutes: [
+                        ...(editingCue.boardRoutes || []),
+                        { id: `br-${Date.now()}`, slate: '', zone: 'Main Board' }
+                      ]
+                    })
+                  }
+                  className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  + Add Route
+                </button>
+              </div>
+              {(editingCue.boardRoutes || []).map((route, rIdx) => (
+                <div key={route.id} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={route.slate}
+                    onChange={(e) => {
+                      const updated = [...editingCue.boardRoutes];
+                      updated[rIdx] = { ...route, slate: e.target.value };
+                      setEditingCue({ ...editingCue, boardRoutes: updated });
+                    }}
+                    placeholder="Slate / Asset name..."
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <select
+                    value={route.zone}
+                    onChange={(e) => {
+                      const updated = [...editingCue.boardRoutes];
+                      updated[rIdx] = { ...route, zone: e.target.value };
+                      setEditingCue({ ...editingCue, boardRoutes: updated });
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-sky-300 font-bold"
+                  >
+                    {BOARD_ZONES.map((z) => (
+                      <option key={z} value={z}>
+                        {z}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const updated = editingCue.boardRoutes.filter((_, i) => i !== rIdx);
+                      setEditingCue({ ...editingCue, boardRoutes: updated });
+                    }}
+                    className="p-1.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-emerald-400 mb-1">
+                  Audio / Music Cue
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.audio || ''}
+                  onChange={(e) => setEditingCue({ ...editingCue, audio: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-amber-400 mb-1">
+                  Lighting Cue
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.lighting || ''}
+                  onChange={(e) => setEditingCue({ ...editingCue, lighting: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-purple-400 mb-1">
+                  Broadcast / Stream Note
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.broadcast || ''}
+                  onChange={(e) => setEditingCue({ ...editingCue, broadcast: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-indigo-300 mb-1">
+                  Band / Pep Band Cue
+                </label>
+                <input
+                  type="text"
+                  value={editingCue.bandCue || ''}
+                  onChange={(e) => setEditingCue({ ...editingCue, bandCue: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-orange-300 mb-1">
+                Promo Team Notes
+              </label>
+              <input
+                type="text"
+                value={editingCue.promoNotes || ''}
+                onChange={(e) => setEditingCue({ ...editingCue, promoNotes: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => {
+                  setEditingCue(null);
+                  setIsNewCueModal(false);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => saveCueModal(editingCue)}
+                disabled={!editingCue.title?.trim()}
+                className="px-4 py-2 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] disabled:opacity-40 text-xs font-black text-white shadow cursor-pointer"
+              >
+                Save Cue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 4: FULL ROSTER PASTE IMPORT (##, NAME, POS, HT, CLASS, TOWN)    */}
+      {/* ===================================================================== */}
+      {isImportModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-[#CC4E00]" />
+                <div>
+                  <h3 className="text-base font-black text-white">
+                    Import Full Roster & Pronunciations
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Paste rows from Excel, Google Sheets, or SIDEARM:{' '}
+                    <span className="font-mono text-amber-300">
+                      ## | Name | Position | Height | Class | Hometown | Pronunciation (Optional)
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsImportModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Team Selector + Quick Sample Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-400">Import Into:</span>
+                <button
+                  onClick={() => setImportSide('home')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                    importSide === 'home'
+                      ? 'bg-[#043371] text-white ring-1 ring-blue-400'
+                      : 'bg-slate-950 text-slate-400 border border-slate-800'
+                  }`}
+                >
+                  Home ({activeGame.homeTeam.name})
+                </button>
+                <button
+                  onClick={() => setImportSide('away')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                    importSide === 'away'
+                      ? 'bg-[#CC4E00] text-white'
+                      : 'bg-slate-950 text-slate-400 border border-slate-800'
+                  }`}
+                >
+                  Visitor ({activeGame.awayTeam.name})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    setImportSide('home');
+                    setImportRawText(SAMPLE_HOME_ROSTER_PASTE);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 cursor-pointer"
+                >
+                  Load Sample Home
+                </button>
+                <button
+                  onClick={() => {
+                    setImportSide('away');
+                    setImportRawText(SAMPLE_VISITOR_ROSTER_PASTE);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 cursor-pointer"
+                >
+                  Load Sample Visitor
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <textarea
+                rows={7}
+                value={importRawText}
+                onChange={(e) => setImportRawText(e.target.value)}
+                placeholder={`Paste tab- or comma-separated roster rows here...\nExample:\n2\tCaleb Davis\tG\t6-1\tSr.\tBaltimore, Md.\tKAY-leb DAY-vis`}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-white"
+              />
+            </div>
+
+            {/* Live Parsed Preview */}
+            {parsedImportPreview.length > 0 && (
+              <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-black uppercase text-emerald-400">
+                    Parsed Preview ({parsedImportPreview.length} Players Ready)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Abbreviations auto-expand in Starting Lineups Read
+                  </span>
+                </div>
+                <div className="max-h-44 overflow-y-auto divide-y divide-slate-900 text-xs">
+                  {parsedImportPreview.map((p) => (
+                    <div
+                      key={p.id}
+                      className="py-1.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-black bg-slate-800 px-1.5 py-0.5 rounded text-white">
+                          #{p.num}
+                        </span>
+                        <span className="font-bold text-white">{p.name}</span>
+                        {p.pronunciation && (
+                          <span className="font-mono text-[11px] text-amber-300">
+                            [{p.pronunciation}]
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        {p.pos} • {p.height} • {p.classYear} • {p.hometown}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => setIsImportModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={applyImportedRoster}
+                disabled={parsedImportPreview.length === 0}
+                className="px-4 py-2 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] disabled:opacity-40 text-xs font-black text-white shadow cursor-pointer"
+              >
+                Replace {importSide === 'home' ? 'Home' : 'Visitor'} Roster (
+                {parsedImportPreview.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
