@@ -778,6 +778,7 @@ export default function App() {
   // Firebase Auth & Cloud Sync State
   const [user, setUser] = useState(null);
   const [cloudStatus, setCloudStatus] = useState('connecting'); // 'connecting' | 'synced' | 'error'
+  const [cloudError, setCloudError] = useState('');
 
   // Launchpad / Navigation State
   const [showLaunchpad, setShowLaunchpad] = useState(true);
@@ -1119,6 +1120,7 @@ export default function App() {
         }
       } catch (err) {
         console.error('Firebase auth error:', err);
+        setCloudError(err?.code || err?.message || 'Auth failed');
         setCloudStatus('error');
       }
     };
@@ -1141,15 +1143,18 @@ export default function App() {
           INITIAL_GAMES.forEach((g) => {
             setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'games', g.id), g, { merge: true }).catch(console.error);
           });
+          setCloudError('');
           setCloudStatus('synced');
           return;
         }
         const loaded = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
         setGames(loaded);
+        setCloudError('');
         setCloudStatus('synced');
       },
       (err) => {
         console.error('Firestore games listener error:', err);
+        setCloudError(err?.code || err?.message || 'Firestore error');
         setCloudStatus('error');
       }
     );
@@ -1173,7 +1178,11 @@ export default function App() {
           }
         }
       },
-      (err) => console.error('Firestore liveState listener error:', err)
+      (err) => {
+        console.error('Firestore liveState listener error:', err);
+        setCloudError(err?.code || err?.message || 'liveState error');
+        setCloudStatus('error');
+      }
     );
 
     return () => {
@@ -1845,9 +1854,14 @@ export default function App() {
                     ? 'bg-rose-950/70 text-rose-300 border-rose-500/40'
                     : 'bg-slate-900 text-amber-300 border-amber-500/30'
                 }`}
+                title={cloudError || ''}
               >
                 {cloudStatus === 'error' ? <CloudOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
-                {cloudStatus === 'synced' ? 'Cloud Synced' : cloudStatus === 'error' ? 'Offline' : 'Connecting...'}
+                {cloudStatus === 'synced'
+                  ? 'Cloud Synced'
+                  : cloudStatus === 'error'
+                  ? `Offline${cloudError ? `: ${cloudError}` : ''}`
+                  : 'Connecting...'}
               </span>
               <button
                 onClick={() => setIsNewGameModalOpen(true)}
