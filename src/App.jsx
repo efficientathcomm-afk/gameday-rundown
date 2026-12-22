@@ -1247,8 +1247,78 @@ export default function App() {
     return `${hrs12}:${String(mins).padStart(2, '0')} ${ampm}`;
   };
 
+  // Minus-time offset from tipoff (e.g. "-3:00", "-03:30", "-60:00", "0:00", or legacy "-03:30 | 6:56 PM")
+  const parseTipOffsetSeconds = (trigger) => {
+    if (!trigger) return null;
+    const raw = String(trigger).trim();
+    const negMatch = raw.match(/^-\s*(\d{1,3}):([0-5]\d)(?:\s*\|.*)?$/);
+    if (negMatch) {
+      return -(parseInt(negMatch[1], 10) * 60 + parseInt(negMatch[2], 10));
+    }
+    const zeroMatch = raw.match(/^0{1,2}:00(?:\s*\|.*)?$/);
+    if (zeroMatch) return 0;
+    return null;
+  };
+
+  const formatTipOffsetLabel = (offsetSeconds) => {
+    const abs = Math.abs(offsetSeconds);
+    const mins = Math.floor(abs / 60);
+    const secs = abs % 60;
+    const sign = offsetSeconds < 0 ? '-' : '';
+    return `${sign}${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const formatSecondsFromMidnight = (totalSeconds) => {
+    const normalized = ((Math.floor(totalSeconds) % 86400) + 86400) % 86400;
+    const totalMins = Math.floor(normalized / 60);
+    return formatMinutesToClockTime(totalMins);
+  };
+
+  const resolveCueTriggerDisplay = (cue, tipTime) => {
+    const rawTrigger = typeof cue === 'string' ? cue : cue?.trigger || '';
+    if (!rawTrigger) return '';
+    const offsetSec = parseTipOffsetSeconds(rawTrigger);
+    const tipMins = parseClockTimeToMinutes(tipTime);
+    if (offsetSec !== null && tipMins !== null) {
+      const targetSec = tipMins * 60 + offsetSec;
+      return `${formatTipOffsetLabel(offsetSec)} | ${formatSecondsFromMidnight(targetSec)}`;
+    }
+    return rawTrigger;
+  };
+
+  const getCueTargetDate = (cue, tipTime) => {
+    const rawTrigger = cue?.trigger || '';
+    if (!rawTrigger) return null;
+    const offsetSec = parseTipOffsetSeconds(rawTrigger);
+    const tipMins = parseClockTimeToMinutes(tipTime);
+    if (offsetSec !== null && tipMins !== null) {
+      const targetSec = tipMins * 60 + offsetSec;
+      const normalized = ((targetSec % 86400) + 86400) % 86400;
+      const hrs = Math.floor(normalized / 3600);
+      const mins = Math.floor((normalized % 3600) / 60);
+      const secs = normalized % 60;
+      const target = new Date();
+      target.setHours(hrs, mins, secs, 0);
+      return target;
+    }
+    const match = rawTrigger.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!match) return null;
+    let hrs = parseInt(match[1], 10);
+    const mins = parseInt(match[2], 10);
+    const ampm = match[3].toUpperCase();
+    if (ampm === 'PM' && hrs < 12) hrs += 12;
+    if (ampm === 'AM' && hrs === 12) hrs = 0;
+    const target = new Date();
+    target.setHours(hrs, mins, 0, 0);
+    return target;
+  };
+
   const shiftTriggerByMinutes = (trigger, deltaMins) => {
-    if (!trigger || !deltaMins) return trigger;
+    if (!trigger) return trigger;
+    // Offset-based cues dynamically recalculate from tipTime; normalize to pure offset if needed
+    const offsetSec = parseTipOffsetSeconds(trigger);
+    if (offsetSec !== null) return formatTipOffsetLabel(offsetSec);
+    if (!deltaMins) return trigger;
     return trigger.replace(/(\d{1,2}:\d{2}\s*(?:AM|PM))/gi, (match) => {
       const m = parseClockTimeToMinutes(match);
       if (m === null) return match;
@@ -1380,18 +1450,11 @@ export default function App() {
       (c) => c.phase === 'pregame' && c.status !== 'done'
     );
     if (!nextPregame?.trigger) return 0;
-    const match = nextPregame.trigger.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-    if (!match) return 0;
-    let hrs = parseInt(match[1], 10);
-    const mins = parseInt(match[2], 10);
-    const ampm = match[3].toUpperCase();
-    if (ampm === 'PM' && hrs < 12) hrs += 12;
-    if (ampm === 'AM' && hrs === 12) hrs = 0;
-    const target = new Date();
-    target.setHours(hrs, mins, 0, 0);
+    const target = getCueTargetDate(nextPregame, activeGame.tipTime);
+    if (!target) return 0;
     const diff = Math.floor((target.getTime() - Date.now()) / 1000);
     return diff > 0 ? diff : 0;
-  }, [activeGame.cues, clockStr]);
+  }, [activeGame.cues, activeGame.tipTime, clockStr]);
 
   const displayedCountdownSeconds =
     countdownMode === 'pregame' ? pregameCountdownSeconds : countdownSeconds;
@@ -2467,6 +2530,11 @@ export default function App() {
   };
 
   const saveCueModal = (cueData) => {
+    const offsetSec = parseTipOffsetSeconds(cueData.trigger);
+    const normalizedCue =
+      offsetSec !== null
+        ? { ...cueData, trigger: formatTipOffsetLabel(offsetSec) }
+        : cueData;
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
@@ -2474,13 +2542,13 @@ export default function App() {
           ? [
               ...g.cues,
               {
-                ...cueData,
+                ...normalizedCue,
                 id: `cue-${Date.now()}`,
                 status: 'queued',
                 promoReady: false
               }
             ]
-          : g.cues.map((c) => (c.id === cueData.id ? cueData : c));
+          : g.cues.map((c) => (c.id === normalizedCue.id ? normalizedCue : c));
         const updatedGame = { ...g, cues: updatedCues };
         syncGameDoc(updatedGame);
         return updatedGame;
@@ -2694,7 +2762,7 @@ export default function App() {
 
     const rowsHtml = filteredCues
       .map((c) => {
-        const triggerCell = `<td class="mono nowrap">${escapeHtml(c.trigger || '')}<div class="phase">${escapeHtml(c.phase || '')}</div></td>`;
+        const triggerCell = `<td class="mono nowrap">${escapeHtml(resolveCueTriggerDisplay(c, activeGame.tipTime))}<div class="phase">${escapeHtml(c.phase || '')}</div></td>`;
         const titleCell = `<td><strong>${escapeHtml(c.title || '')}</strong>${c.broadcastRead ? '<div class="tag">SIMULCAST</div>' : ''}</td>`;
         if (printRole === 'pa') {
           return `<tr>${triggerCell}${titleCell}<td class="script">${escapeHtml(c.paScript || '')}</td></tr>`;
@@ -4398,7 +4466,7 @@ export default function App() {
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-mono text-[11px] font-bold text-amber-300 shrink-0">
-                              {cue.trigger}
+                              {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                             </span>
                             <span className="font-bold text-xs text-white truncate">
                               {cue.title}
@@ -4739,7 +4807,7 @@ export default function App() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-black px-2.5 py-1 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
-                    {cue.trigger}
+                    {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                   </span>
                   <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-[#043371] text-blue-200">
                     {cue.phase}
@@ -4804,7 +4872,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
-                      {cue.trigger}
+                      {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                     </span>
                     <span className="font-extrabold text-sm text-white">{cue.title}</span>
                   </div>
@@ -4859,7 +4927,7 @@ export default function App() {
               >
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
-                    {cue.trigger}
+                    {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                   </span>
                   <span className="font-extrabold text-sm text-white">{cue.title}</span>
                 </div>
@@ -4900,7 +4968,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/30">
-                      {cue.trigger}
+                      {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                     </span>
                     <span className="font-extrabold text-sm text-white">{cue.title}</span>
                   </div>
@@ -5039,7 +5107,7 @@ export default function App() {
                           {cue.phase}
                         </span>
                         <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
-                          {cue.trigger}
+                          {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                         </span>
                         <h3 className="font-extrabold text-sm md:text-base text-white">
                           {cue.title}
@@ -5601,9 +5669,14 @@ export default function App() {
                   type="text"
                   value={editingCue.trigger}
                   onChange={(e) => setEditingCue({ ...editingCue, trigger: e.target.value })}
-                  placeholder="e.g. Media TO (Under 16:00)"
+                  placeholder="e.g. -03:00 (auto from tip) or Media TO (Under 16:00)"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-amber-300"
                 />
+                {parseTipOffsetSeconds(editingCue.trigger) !== null && (
+                  <p className="mt-1 text-[10px] font-mono text-emerald-400">
+                    Auto from tip ({activeGame.tipTime}): {resolveCueTriggerDisplay(editingCue, activeGame.tipTime)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -6493,7 +6566,7 @@ export default function App() {
                       <div key={c.id} className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-slate-300 truncate">{c.title}</span>
                         <span className="font-mono text-amber-300 shrink-0">
-                          {shiftTriggerByMinutes(c.trigger, tipDeltaMinutes)}
+                          {resolveCueTriggerDisplay(c, tipTimeDraft)}
                         </span>
                       </div>
                     ))}
