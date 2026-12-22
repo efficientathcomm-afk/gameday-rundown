@@ -3998,6 +3998,11 @@ export default function App() {
             </p>
           </div>
 
+          {activeGame.cues.filter((c) => c.promoNotes?.trim()).length === 0 && (
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+              No promo crew cues assigned for this game yet.
+            </div>
+          )}
           {activeGame.cues
             .filter((c) => c.promoNotes?.trim())
             .map((cue) => (
@@ -4023,7 +4028,7 @@ export default function App() {
                 <h3 className="text-base font-black text-white">{cue.title}</h3>
 
                 <div className="bg-slate-950/90 border-l-4 border-orange-500 p-3 rounded-r-xl text-sm text-slate-100 font-medium leading-relaxed">
-                  {cue.promoNotes || 'Follow PA cue on court'}
+                  {cue.promoNotes}
                 </div>
 
                 <button
@@ -4057,6 +4062,11 @@ export default function App() {
               </p>
             </div>
           </div>
+          {phaseCues.filter((c) => c.bandCue?.trim()).length === 0 && (
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+              No band cues assigned in this phase.
+            </div>
+          )}
           {phaseCues
             .filter((c) => c.bandCue?.trim())
             .map((cue) => {
@@ -4089,7 +4099,7 @@ export default function App() {
                 </div>
 
                 <div className="bg-slate-950/90 rounded-xl p-3 border border-slate-800 text-sm font-bold text-slate-100">
-                  {cue.bandCue || 'Standby — follow conductor'}
+                  {cue.bandCue}
                 </div>
               </div>
             );
@@ -4110,6 +4120,11 @@ export default function App() {
               Audio beds, stingers, and live dead-ball sub alerts (blank audio cues are hidden).
             </p>
           </div>
+          {phaseCues.filter((c) => c.audio?.trim()).length === 0 && (
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+              No audio / music cues assigned in this phase.
+            </div>
+          )}
           {phaseCues
             .filter((c) => c.audio?.trim())
             .map((cue) => (
@@ -4145,6 +4160,11 @@ export default function App() {
               Commercial breaks, simulcast mic opens, and lower-third triggers.
             </p>
           </div>
+          {phaseCues.filter((c) => c.broadcast?.trim() || c.broadcastRead).length === 0 && (
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+              No broadcast / stream cues assigned in this phase.
+            </div>
+          )}
           {phaseCues
             .filter((c) => c.broadcast?.trim() || c.broadcastRead)
             .map((cue) => (
@@ -4189,10 +4209,14 @@ export default function App() {
             <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-lg">
               <div className="flex flex-wrap items-center gap-1.5">
                 {PHASES.map((phase) => {
+                  const roleScopedCues =
+                    activeRole === 'board'
+                      ? activeGame.cues.filter((c) => (c.boardRoutes || []).some((r) => r.slate?.trim()))
+                      : activeGame.cues;
                   const count =
                     phase.id === 'all'
-                      ? activeGame.cues.length
-                      : activeGame.cues.filter((c) => c.phase === phase.id).length;
+                      ? roleScopedCues.length
+                      : roleScopedCues.filter((c) => c.phase === phase.id).length;
                   return (
                     <button
                       key={phase.id}
@@ -4259,8 +4283,18 @@ export default function App() {
 
             {/* Cues List */}
             <div className="space-y-3">
+              {activeRole === 'board' &&
+                phaseCues.filter((cue) => (cue.boardRoutes || []).some((r) => r.slate?.trim())).length === 0 && (
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+                    No Video Board / TV routes assigned in this phase.
+                  </div>
+                )}
               {phaseCues
-                .filter((cue) => activeRole !== 'board' || (cue.boardRoutes && cue.boardRoutes.length > 0))
+                .filter(
+                  (cue) =>
+                    activeRole !== 'board' ||
+                    (cue.boardRoutes || []).some((r) => r.slate?.trim())
+                )
                 .map((cue, index) => {
                 const isLive = cue.status === 'live';
                 const isDone = cue.status === 'done';
