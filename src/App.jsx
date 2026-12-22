@@ -852,6 +852,11 @@ export default function App() {
   const [cueUndoStack, setCueUndoStack] = useState([]); // [{ gameId, prevStatuses, label }]
   const [foulUndoStack, setFoulUndoStack] = useState([]); // [{ gameId, type, side, playerId?, prevPlayerFouls?, prevTeamFouls, label }]
 
+  // Rolling Tipoff Time & Doubleheader Modal State
+  const [isTipModalOpen, setIsTipModalOpen] = useState(false);
+  const [tipTimeDraft, setTipTimeDraft] = useState('7:00 PM');
+  const [shiftPregameCues, setShiftPregameCues] = useState(true);
+
   // Coaches & Officials Editor Modal State
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [staffDraft, setStaffDraft] = useState({
@@ -992,6 +997,157 @@ export default function App() {
 
   const canControlClock =
     activeRole === 'producer' || (activeRole === 'pa' && allowPaClockControl);
+
+  const parseClockTimeToMinutes = (str) => {
+    if (!str) return null;
+    const ampmMatch = String(str).match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (ampmMatch) {
+      let hrs = parseInt(ampmMatch[1], 10);
+      const mins = parseInt(ampmMatch[2], 10);
+      const ampm = ampmMatch[3].toUpperCase();
+      if (ampm === 'PM' && hrs < 12) hrs += 12;
+      if (ampm === 'AM' && hrs === 12) hrs = 0;
+      return hrs * 60 + mins;
+    }
+    const milMatch = String(str).match(/^(\d{1,2}):(\d{2})$/);
+    if (milMatch) {
+      return parseInt(milMatch[1], 10) * 60 + parseInt(milMatch[2], 10);
+    }
+    return null;
+  };
+
+  const formatMinutesToClockTime = (totalMins) => {
+    const wrapped = ((totalMins % 1440) + 1440) % 1440;
+    const hrs24 = Math.floor(wrapped / 60);
+    const mins = wrapped % 60;
+    const ampm = hrs24 >= 12 ? 'PM' : 'AM';
+    const hrs12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
+    return `${hrs12}:${String(mins).padStart(2, '0')} ${ampm}`;
+  };
+
+  const shiftTriggerByMinutes = (trigger, deltaMins) => {
+    if (!trigger || !deltaMins) return trigger;
+    return trigger.replace(/(\d{1,2}:\d{2}\s*(?:AM|PM))/gi, (match) => {
+      const m = parseClockTimeToMinutes(match);
+      if (m === null) return match;
+      return formatMinutesToClockTime(m + deltaMins);
+    });
+  };
+
+  const getOffsetTipTimeFromNow = (offsetMins) => {
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    return formatMinutesToClockTime(nowMins + offsetMins);
+  };
+
+  const openTipTimeModal = () => {
+    setTipTimeDraft(activeGame.tipTime || '7:00 PM');
+    setShiftPregameCues(true);
+    setIsTipModalOpen(true);
+  };
+
+  const tipDeltaMinutes = useMemo(() => {
+    const oldM = parseClockTimeToMinutes(activeGame.tipTime);
+    const newM = parseClockTimeToMinutes(tipTimeDraft);
+    if (oldM === null || newM === null) return 0;
+    return newM - oldM;
+  }, [activeGame.tipTime, tipTimeDraft]);
+
+  const sameVenueOtherGames = useMemo(
+    () => games.filter((g) => g.venue === activeGame.venue && g.id !== activeGame.id),
+    [games, activeGame.venue, activeGame.id]
+  );
+
+  const saveRollingTipTime = () => {
+    const parsedNew = parseClockTimeToMinutes(tipTimeDraft);
+    const formattedTip = parsedNew !== null ? formatMinutesToClockTime(parsedNew) : tipTimeDraft.trim() || activeGame.tipTime;
+    const delta = tipDeltaMinutes;
+
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updatedCues =
+          shiftPregameCues && delta !== 0
+            ? g.cues.map((c) =>
+                c.phase === 'pregame'
+                  ? { ...c, trigger: shiftTriggerByMinutes(c.trigger, delta) }
+                  : c
+              )
+            : g.cues;
+        const updated = {
+          ...g,
+          tipTime: formattedTip,
+          cues: updatedCues
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    setIsTipModalOpen(false);
+  };
+
+  const switchToGame2 = (targetGameId, customTipTime = null) => {
+    const targetGame = games.find((g) => g.id === targetGameId);
+    if (!targetGame) return;
+
+    // Optional rolling tipoff shift on Game 2 (e.g., 25 min post-Game 1)
+    if (customTipTime) {
+      const oldM = parseClockTimeToMinutes(targetGame.tipTime);
+      const newM = parseClockTimeToMinutes(customTipTime);
+      const delta = oldM !== null && newM !== null ? newM - oldM : 0;
+      const formattedTip = newM !== null ? formatMinutesToClockTime(newM) : customTipTime;
+      setGames((prev) =>
+        prev.map((g) => {
+          if (g.id !== targetGameId) return g;
+          const updated = {
+            ...g,
+            tipTime: formattedTip,
+            cues:
+              delta !== 0
+                ? g.cues.map((c) =>
+                    c.phase === 'pregame'
+                      ? { ...c, trigger: shiftTriggerByMinutes(c.trigger, delta) }
+                      : c
+                  )
+                : g.cues
+          };
+          syncGameDoc(updated);
+          return updated;
+        })
+      );
+    }
+
+    // Build clean reset tracker matching target game format & NCAA non-media defaults
+    const isQuarters = targetGame.format === 'quarters';
+    const freshTracker = {
+      period: isQuarters ? 'Q1' : '1st Half',
+      timeoutPresetName: isQuarters ? "NCAA Women's (Non-Media)" : "NCAA Men's (Non-Media)",
+      fullLabel: isQuarters ? '60' : '75',
+      thirtyLabel: '30',
+      homePeriodFouls: 0,
+      awayPeriodFouls: 0,
+      homeFullUsed: Array(isQuarters ? 2 : 4).fill(false),
+      homeThirtyUsed: Array(isQuarters ? 3 : 2).fill(false),
+      awayFullUsed: Array(isQuarters ? 2 : 4).fill(false),
+      awayThirtyUsed: Array(isQuarters ? 3 : 2).fill(false)
+    };
+
+    setActiveGameId(targetGameId);
+    setTrackerStateByGame((prev) => ({ ...prev, [targetGameId]: freshTracker }));
+    setSubQueue([]);
+    setCueUndoStack([]);
+    setFoulUndoStack([]);
+    setCountdownRunning(false);
+    setCountdownMode('pregame');
+    setIsTipModalOpen(false);
+    setShowLaunchpad(false);
+    pushLiveState({
+      countdownRunning: false,
+      countdownMode: 'pregame',
+      subQueue: [],
+      tracker: freshTracker
+    });
+  };
 
   const pregameCountdownSeconds = useMemo(() => {
     const nextPregame = activeGame.cues.find(
@@ -2284,6 +2440,32 @@ export default function App() {
                 </button>
               ))}
             </div>
+            {sameVenueOtherGames.length > 0 && (
+              <div className="bg-slate-900/90 border border-amber-500/35 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-amber-200 font-bold flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Doubleheader at <strong className="text-white">{activeGame.venue}</strong>: jump to{' '}
+                    <strong className="text-white">{sameVenueOtherGames[0].shortTitle}</strong> (keeps role, resets fouls/TOs/timers)
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() => switchToGame2(sameVenueOtherGames[0].id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#CC4E00] hover:bg-[#e05800] text-white text-[11px] font-black cursor-pointer"
+                  >
+                    Switch to Game 2
+                  </button>
+                  <button
+                    onClick={() => switchToGame2(sameVenueOtherGames[0].id, getOffsetTipTimeFromNow(25))}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-amber-400/40 text-amber-300 text-[11px] font-bold cursor-pointer"
+                    title="Switch to Game 2 and set rolling tipoff 25 minutes from now"
+                  >
+                    Game 2 (+25m from now)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Step 2: Connect As Role */}
@@ -2476,8 +2658,15 @@ export default function App() {
                 </select>
               </div>
               <div className="flex items-center gap-2 mt-1">
-                <span className="text-[10px] font-semibold text-blue-200 truncate">
-                  {activeGame.venue} • {activeGame.sport} • Tip {activeGame.tipTime}
+                <span className="text-[10px] font-semibold text-blue-200 truncate flex items-center gap-1">
+                  <span>{activeGame.venue} • {activeGame.sport} •</span>
+                  <button
+                    onClick={openTipTimeModal}
+                    className="underline decoration-dotted decoration-amber-300/70 hover:text-amber-300 font-bold cursor-pointer"
+                    title="Edit rolling tipoff time or switch to Game 2"
+                  >
+                    Tip {activeGame.tipTime}
+                  </button>
                 </span>
                 <span
                   className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
@@ -4981,6 +5170,162 @@ export default function App() {
                   Save Team Colors
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 8: ROLLING TIPOFF TIME & DOUBLEHEADER SWITCH                    */}
+      {/* ===================================================================== */}
+      {isTipModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Timer className="w-4 h-4 text-amber-400" />
+                  Rolling Tipoff Time &amp; Doubleheader
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Adjust tipoff on the fly to automatically recalculate Pregame AUTO countdown anchors.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsTipModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">
+                  New Tipoff Time (Current: {activeGame.tipTime})
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={tipTimeDraft}
+                    onChange={(e) => setTipTimeDraft(e.target.value)}
+                    placeholder="e.g. 7:30 PM"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white"
+                  />
+                  {tipDeltaMinutes !== 0 && (
+                    <span className="px-2.5 py-2 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 font-mono font-black">
+                      {tipDeltaMinutes > 0 ? `+${tipDeltaMinutes}m` : `${tipDeltaMinutes}m`}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[-5, 5, 10, 15, 20, 30].map((offset) => (
+                  <button
+                    key={offset}
+                    onClick={() => {
+                      const base = parseClockTimeToMinutes(tipTimeDraft) ?? parseClockTimeToMinutes(activeGame.tipTime);
+                      if (base !== null) setTipTimeDraft(formatMinutesToClockTime(base + offset));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-mono font-bold text-[11px] cursor-pointer"
+                  >
+                    {offset > 0 ? `+${offset}m` : `${offset}m`}
+                  </button>
+                ))}
+                <button
+                  onClick={() => setTipTimeDraft(getOffsetTipTimeFromNow(20))}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-400/40 text-indigo-200 font-bold text-[11px] cursor-pointer"
+                >
+                  Now +20m
+                </button>
+                <button
+                  onClick={() => setTipTimeDraft(getOffsetTipTimeFromNow(30))}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-400/40 text-indigo-200 font-bold text-[11px] cursor-pointer"
+                >
+                  Now +30m
+                </button>
+              </div>
+
+              <label className="inline-flex items-center gap-2 font-bold text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={shiftPregameCues}
+                  onChange={(e) => setShiftPregameCues(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                <span>
+                  Shift all Pregame cue clock times by{' '}
+                  {tipDeltaMinutes !== 0 ? `${tipDeltaMinutes > 0 ? '+' : ''}${tipDeltaMinutes} min` : '0 min'}
+                </span>
+              </label>
+
+              {shiftPregameCues && tipDeltaMinutes !== 0 && (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1 max-h-36 overflow-auto">
+                  <div className="text-[10px] font-black uppercase text-slate-500 mb-1">
+                    Preview Shifted Pregame Anchors
+                  </div>
+                  {activeGame.cues
+                    .filter((c) => c.phase === 'pregame')
+                    .map((c) => (
+                      <div key={c.id} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-300 truncate">{c.title}</span>
+                        <span className="font-mono text-amber-300 shrink-0">
+                          {shiftTriggerByMinutes(c.trigger, tipDeltaMinutes)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {sameVenueOtherGames.length > 0 && (
+                <div className="pt-3 border-t border-slate-800 space-y-2">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-sky-400">
+                    Doubleheader Quick Switch ({activeGame.venue})
+                  </div>
+                  {sameVenueOtherGames.map((other) => (
+                    <div
+                      key={other.id}
+                      className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2"
+                    >
+                      <div>
+                        <div className="font-bold text-white text-xs">{other.title}</div>
+                        <div className="text-[10px] text-slate-400">
+                          Tip {other.tipTime} • {other.format === 'quarters' ? 'Quarters' : 'Halves'}
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => switchToGame2(other.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#CC4E00] hover:bg-[#e05800] text-white text-[10px] font-black cursor-pointer"
+                        >
+                          Switch to Game 2
+                        </button>
+                        <button
+                          onClick={() => switchToGame2(other.id, getOffsetTipTimeFromNow(25))}
+                          className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] font-bold cursor-pointer"
+                        >
+                          +25m Now
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => setIsTipModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveRollingTipTime}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-slate-950 shadow cursor-pointer"
+              >
+                Save Tip Time
+              </button>
             </div>
           </div>
         </div>
