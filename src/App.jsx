@@ -1199,9 +1199,9 @@ export default function App() {
   };
 
   const TIMEOUT_PRESETS = [
-    { name: "NCAA Men's (Non-Media)", fullCount: 3, thirtyCount: 2, fullLabel: 'F', thirtyLabel: '30' },
+    { name: "NCAA Men's (Non-Media)", fullCount: 4, thirtyCount: 2, fullLabel: '75', thirtyLabel: '30' },
     { name: "NCAA Men's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
-    { name: "NCAA Women's (Non-Media)", fullCount: 3, thirtyCount: 1, fullLabel: 'F', thirtyLabel: '30' },
+    { name: "NCAA Women's (Non-Media)", fullCount: 2, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
     { name: "NCAA Women's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
     { name: 'High School (NFHS)', fullCount: 3, thirtyCount: 2, fullLabel: 'F', thirtyLabel: '30' }
   ];
