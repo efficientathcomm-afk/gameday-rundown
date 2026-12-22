@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
 import {
@@ -6,8 +6,12 @@ import {
   doc,
   setDoc,
   updateDoc,
+  getDoc,
+  getDocs,
   onSnapshot,
-  collection
+  collection,
+  collectionGroup,
+  writeBatch
 } from 'firebase/firestore';
 import {
   Mic,
@@ -90,6 +94,134 @@ const writeLocalCache = (key, value) => {
   } catch {
     // Ignore storage quota or private-mode errors
   }
+};
+
+// Firestore Hierarchy Helpers: venues -> sports -> games -> cues (eliminates shows_index races)
+const slugifyPathSegment = (value, fallback = 'default') => {
+  const cleaned = String(value || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return cleaned || fallback;
+};
+
+const getGameHierarchyRefs = (gameLike) => {
+  const venueName = gameLike?.venue || 'Default Venue';
+  const sportName = gameLike?.sport || 'Basketball';
+  const venueId = gameLike?.venueId || slugifyPathSegment(venueName, 'default-venue');
+  const sportId = gameLike?.sportId || slugifyPathSegment(sportName, 'basketball');
+  const gameId = gameLike?.id;
+
+  const venueRef = doc(db, 'artifacts', appId, 'public', 'data', 'venues', venueId);
+  const sportRef = doc(db, 'artifacts', appId, 'public', 'data', 'venues', venueId, 'sports', sportId);
+  const gameRef = doc(
+    db,
+    'artifacts',
+    appId,
+    'public',
+    'data',
+    'venues',
+    venueId,
+    'sports',
+    sportId,
+    'games',
+    gameId
+  );
+  const cuesColRef = collection(
+    db,
+    'artifacts',
+    appId,
+    'public',
+    'data',
+    'venues',
+    venueId,
+    'sports',
+    sportId,
+    'games',
+    gameId,
+    'cues'
+  );
+  const liveStateRef = doc(
+    db,
+    'artifacts',
+    appId,
+    'public',
+    'data',
+    'venues',
+    venueId,
+    'sports',
+    sportId,
+    'games',
+    gameId,
+    'liveState',
+    'current'
+  );
+  return { venueId, sportId, venueName, sportName, gameId, venueRef, sportRef, gameRef, cuesColRef, liveStateRef };
+};
+
+const commitHierarchyBatchOps = async (ops) => {
+  const CHUNK_SIZE = 400; // Firestore limit is 500 ops/batch
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    ops.slice(i, i + CHUNK_SIZE).forEach((fn) => fn(batch));
+    await batch.commit();
+  }
+};
+
+const writeGameToHierarchy = async (gameObj, { includeCues = true, removedCueIds = [] } = {}) => {
+  if (!gameObj?.id) return;
+  const refs = getGameHierarchyRefs(gameObj);
+  const nowIso = new Date().toISOString();
+  const { cues = [], ...gameMeta } = gameObj;
+  const ops = [
+    (batch) =>
+      batch.set(
+        refs.venueRef,
+        { id: refs.venueId, name: refs.venueName, updatedAt: nowIso },
+        { merge: true }
+      ),
+    (batch) =>
+      batch.set(
+        refs.sportRef,
+        { id: refs.sportId, name: refs.sportName, venueId: refs.venueId, updatedAt: nowIso },
+        { merge: true }
+      ),
+    (batch) =>
+      batch.set(
+        refs.gameRef,
+        {
+          ...gameMeta,
+          venueId: refs.venueId,
+          sportId: refs.sportId,
+          cueCount: Array.isArray(cues) ? cues.length : 0,
+          schemaVersion: 2,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      )
+  ];
+
+  if (includeCues && Array.isArray(cues)) {
+    cues.forEach((cue, idx) => {
+      if (!cue?.id) return;
+      const cueRef = doc(refs.cuesColRef, cue.id);
+      ops.push((batch) =>
+        batch.set(cueRef, { ...cue, id: cue.id, orderIndex: idx, updatedAt: nowIso }, { merge: true })
+      );
+    });
+  }
+
+  if (Array.isArray(removedCueIds) && removedCueIds.length > 0) {
+    removedCueIds.forEach((cueId) => {
+      if (!cueId) return;
+      ops.push((batch) => batch.delete(doc(refs.cuesColRef, cueId)));
+    });
+  }
+
+  await commitHierarchyBatchOps(ops);
+  return refs;
 };
 
 
@@ -825,6 +957,11 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [cloudStatus, setCloudStatus] = useState('connecting'); // 'connecting' | 'synced' | 'error'
   const [cloudError, setCloudError] = useState('');
+  const [cloudSchemaMode, setCloudSchemaMode] = useState('v2'); // 'v2' | 'migrating' | 'legacy'
+  const hierarchyModeRef = useRef('v2');
+  const migrationStartedRef = useRef(false);
+  const gamePathByIdRef = useRef({});
+  const cueIdsByGameRef = useRef({});
 
   // Launchpad / Navigation State
   const [showLaunchpad, setShowLaunchpad] = useState(true);
@@ -1760,58 +1897,137 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // 2. Real-Time Firestore Listeners (RULE 1: Strict public data paths)
+  // 2A. Real-Time Firestore Hierarchy Listener: venues -> sports -> games (no shows_index race conditions)
   useEffect(() => {
     if (!user) return;
-    const gamesCol = collection(db, 'artifacts', appId, 'public', 'data', 'games');
-    const unsubGames = onSnapshot(
-      gamesCol,
+    let unsubLegacyFallback = null;
+    const pathPrefix = `artifacts/${appId}/public/data/venues/`;
+
+    const applyLoadedGames = (incoming) => {
+      setGames((prev) => {
+        const prevById = new Map(prev.map((g) => [g.id, g]));
+        return incoming.map((meta) => {
+          const existing = prevById.get(meta.id);
+          // Preserve live subcollection cues already loaded for this game
+          const cues = Array.isArray(meta.cues)
+            ? meta.cues
+            : Array.isArray(existing?.cues)
+            ? existing.cues
+            : [];
+          return { ...existing, ...meta, cues, id: meta.id };
+        });
+      });
+    };
+
+    const migrateOrSeedHierarchy = async () => {
+      if (migrationStartedRef.current) return;
+      migrationStartedRef.current = true;
+      setCloudSchemaMode('migrating');
+      try {
+        const legacyGamesSnap = await getDocs(
+          collection(db, 'artifacts', appId, 'public', 'data', 'games')
+        );
+        if (!legacyGamesSnap.empty) {
+          for (const d of legacyGamesSnap.docs) {
+            const legacyGame = { ...d.data(), id: d.id };
+            const refs = await writeGameToHierarchy(legacyGame, { includeCues: true });
+            if (refs) {
+              gamePathByIdRef.current[d.id] = {
+                venueId: refs.venueId,
+                sportId: refs.sportId,
+                venue: refs.venueName,
+                sport: refs.sportName
+              };
+            }
+            // Non-destructively copy legacy liveState doc if present
+            try {
+              const legacyLiveSnap = await getDoc(
+                doc(db, 'artifacts', appId, 'public', 'data', 'liveState', d.id)
+              );
+              if (legacyLiveSnap.exists() && refs?.liveStateRef) {
+                await setDoc(refs.liveStateRef, legacyLiveSnap.data(), { merge: true });
+              }
+            } catch (liveErr) {
+              console.warn('Legacy liveState copy skipped for', d.id, liveErr);
+            }
+          }
+        } else {
+          for (const g of INITIAL_GAMES) {
+            const refs = await writeGameToHierarchy(g, { includeCues: true });
+            if (refs) {
+              gamePathByIdRef.current[g.id] = {
+                venueId: refs.venueId,
+                sportId: refs.sportId,
+                venue: refs.venueName,
+                sport: refs.sportName
+              };
+            }
+          }
+        }
+        hierarchyModeRef.current = 'v2';
+        setCloudSchemaMode('v2');
+        setCloudError('');
+        setCloudStatus('synced');
+      } catch (err) {
+        console.error('Hierarchy migration/seed error:', err);
+        setCloudError(err?.code || err?.message || 'Migration error');
+        setCloudStatus('error');
+      }
+    };
+
+    const gamesGroupQuery = collectionGroup(db, 'games');
+    const unsubGamesGroup = onSnapshot(
+      gamesGroupQuery,
       (snapshot) => {
-        if (snapshot.empty) {
-          // Seed initial games to Firestore once
-          INITIAL_GAMES.forEach((g) => {
-            setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'games', g.id), g, { merge: true }).catch(console.error);
-          });
-          setCloudError('');
-          setCloudStatus('synced');
+        const scopedDocs = snapshot.docs.filter((d) => d.ref.path.startsWith(pathPrefix));
+        if (scopedDocs.length === 0) {
+          migrateOrSeedHierarchy();
           return;
         }
-        const loaded = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
-        setGames(loaded);
+        hierarchyModeRef.current = 'v2';
+        setCloudSchemaMode('v2');
+        const loaded = scopedDocs.map((d) => {
+          const data = d.data();
+          const parts = d.ref.path.split('/');
+          // artifacts/{appId}/public/data/venues/{venueId}/sports/{sportId}/games/{gameId}
+          const venueId = parts[5] || data.venueId || slugifyPathSegment(data.venue, 'default-venue');
+          const sportId = parts[7] || data.sportId || slugifyPathSegment(data.sport, 'basketball');
+          gamePathByIdRef.current[d.id] = {
+            venueId,
+            sportId,
+            venue: data.venue || 'Default Venue',
+            sport: data.sport || 'Basketball'
+          };
+          return { ...data, id: d.id, venueId, sportId };
+        });
+        applyLoadedGames(loaded);
         setCloudError('');
         setCloudStatus('synced');
       },
       (err) => {
-        console.error('Firestore games listener error:', err);
-        setCloudError(err?.code || err?.message || 'Firestore error');
-        setCloudStatus('error');
-      }
-    );
-
-    const liveStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId);
-    const unsubLive = onSnapshot(
-      liveStateRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          if (typeof data.countdownSeconds === 'number') setCountdownSeconds(data.countdownSeconds);
-          if (typeof data.countdownPresetSeconds === 'number') setCountdownPresetSeconds(data.countdownPresetSeconds);
-          if (typeof data.countdownRunning === 'boolean') setCountdownRunning(data.countdownRunning);
-          if (data.countdownPresetLabel) setCountdownPresetLabel(data.countdownPresetLabel);
-          if (data.countdownMode) setCountdownMode(data.countdownMode);
-          if (typeof data.allowPaClockControl === 'boolean') setAllowPaClockControl(data.allowPaClockControl);
-          if (data.activeAlert !== undefined) setActiveAlert(data.activeAlert);
-          if (Array.isArray(data.alertLog)) setAlertLog(data.alertLog);
-          if (Array.isArray(data.subQueue)) setSubQueue(data.subQueue);
-          if (data.tracker) {
-            setTrackerStateByGame((prev) => ({ ...prev, [activeGameId]: data.tracker }));
+        console.warn('collectionGroup(games) unavailable, falling back to legacy flat collection:', err);
+        hierarchyModeRef.current = 'legacy';
+        setCloudSchemaMode('legacy');
+        const legacyCol = collection(db, 'artifacts', appId, 'public', 'data', 'games');
+        unsubLegacyFallback = onSnapshot(
+          legacyCol,
+          (snap) => {
+            if (snap.empty) {
+              INITIAL_GAMES.forEach((g) => {
+                setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'games', g.id), g, { merge: true }).catch(console.error);
+              });
+            } else {
+              setGames(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
+            }
+            setCloudError(`Using flat fallback (${err?.code || 'rules'})`);
+            setCloudStatus('synced');
+          },
+          (fallbackErr) => {
+            console.error('Firestore fallback games listener error:', fallbackErr);
+            setCloudError(fallbackErr?.code || fallbackErr?.message || 'Firestore error');
+            setCloudStatus('error');
           }
-        }
-      },
-      (err) => {
-        console.error('Firestore liveState listener error:', err);
-        setCloudError(err?.code || err?.message || 'liveState error');
-        setCloudStatus('error');
+        );
       }
     );
 
@@ -1849,30 +2065,155 @@ export default function App() {
     );
 
     return () => {
-      unsubGames();
-      unsubLive();
+      unsubGamesGroup();
+      if (unsubLegacyFallback) unsubLegacyFallback();
       unsubLibrary();
       unsubZones();
       unsubQuickNotes();
     };
-  }, [user, activeGameId]);
+  }, [user]);
+
+  // 2B. Real-Time Active Game Cues & LiveState Listeners (subcollection scoped to activeGameId)
+  const activeGameVenue = activeGame?.venue;
+  const activeGameSport = activeGame?.sport;
+  useEffect(() => {
+    if (!user || !activeGameId) return;
+
+    const knownPath = gamePathByIdRef.current[activeGameId];
+    const refs = getGameHierarchyRefs({
+      id: activeGameId,
+      venue: knownPath?.venue || activeGameVenue || 'Default Venue',
+      sport: knownPath?.sport || activeGameSport || 'Basketball',
+      venueId: knownPath?.venueId,
+      sportId: knownPath?.sportId
+    });
+
+    const applyLiveData = (data) => {
+      if (typeof data.countdownSeconds === 'number') setCountdownSeconds(data.countdownSeconds);
+      if (typeof data.countdownPresetSeconds === 'number') setCountdownPresetSeconds(data.countdownPresetSeconds);
+      if (typeof data.countdownRunning === 'boolean') setCountdownRunning(data.countdownRunning);
+      if (data.countdownPresetLabel) setCountdownPresetLabel(data.countdownPresetLabel);
+      if (data.countdownMode) setCountdownMode(data.countdownMode);
+      if (typeof data.allowPaClockControl === 'boolean') setAllowPaClockControl(data.allowPaClockControl);
+      if (data.activeAlert !== undefined) setActiveAlert(data.activeAlert);
+      if (Array.isArray(data.alertLog)) setAlertLog(data.alertLog);
+      if (Array.isArray(data.subQueue)) setSubQueue(data.subQueue);
+      if (data.tracker) {
+        setTrackerStateByGame((prev) => ({ ...prev, [activeGameId]: data.tracker }));
+      }
+    };
+
+    const unsubCues =
+      hierarchyModeRef.current === 'legacy'
+        ? () => {}
+        : onSnapshot(
+            refs.cuesColRef,
+            (snap) => {
+              if (snap.empty) {
+                cueIdsByGameRef.current[activeGameId] = [];
+                return;
+              }
+              const loadedCues = snap.docs
+                .map((d) => ({ ...d.data(), id: d.id }))
+                .sort((a, b) => {
+                  const ai = typeof a.orderIndex === 'number' ? a.orderIndex : Number.MAX_SAFE_INTEGER;
+                  const bi = typeof b.orderIndex === 'number' ? b.orderIndex : Number.MAX_SAFE_INTEGER;
+                  if (ai !== bi) return ai - bi;
+                  return String(a.id).localeCompare(String(b.id));
+                });
+              cueIdsByGameRef.current[activeGameId] = loadedCues.map((c) => c.id);
+              setGames((prev) =>
+                prev.map((g) => (g.id === activeGameId ? { ...g, cues: loadedCues } : g))
+              );
+            },
+            (err) => console.error('Firestore cues subcollection listener error:', err)
+          );
+
+    const liveStateTarget =
+      hierarchyModeRef.current === 'legacy'
+        ? doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId)
+        : refs.liveStateRef;
+
+    const unsubLive = onSnapshot(
+      liveStateTarget,
+      (snap) => {
+        if (snap.exists()) applyLiveData(snap.data());
+      },
+      (err) => {
+        console.error('Firestore liveState listener error:', err);
+        setCloudError(err?.code || err?.message || 'liveState error');
+        setCloudStatus('error');
+      }
+    );
+
+    return () => {
+      unsubCues();
+      unsubLive();
+    };
+  }, [user, activeGameId, activeGameVenue, activeGameSport, cloudSchemaMode]);
 
   // Helper to sync live state changes to Firestore
   const pushLiveState = (patch) => {
-    if (!user) return;
-    const liveStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId);
-    setDoc(liveStateRef, patch, { merge: true }).catch((err) =>
+    if (!user || !activeGameId) return;
+    if (hierarchyModeRef.current === 'legacy') {
+      const legacyRef = doc(db, 'artifacts', appId, 'public', 'data', 'liveState', activeGameId);
+      setDoc(legacyRef, patch, { merge: true }).catch((err) =>
+        console.error('Failed to sync legacy liveState:', err)
+      );
+      return;
+    }
+    const knownPath = gamePathByIdRef.current[activeGameId];
+    const refs = getGameHierarchyRefs({
+      id: activeGameId,
+      venue: knownPath?.venue || activeGame?.venue || 'Default Venue',
+      sport: knownPath?.sport || activeGame?.sport || 'Basketball',
+      venueId: knownPath?.venueId,
+      sportId: knownPath?.sportId
+    });
+    setDoc(refs.liveStateRef, patch, { merge: true }).catch((err) =>
       console.error('Failed to sync liveState:', err)
     );
   };
 
-  // Helper to sync game document changes to Firestore
+  // Helper to atomically sync game metadata + individual cue subcollection docs
   const syncGameDoc = (gameObj) => {
     if (!user || !gameObj?.id) return;
-    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'games', gameObj.id);
-    setDoc(gameRef, gameObj, { merge: true }).catch((err) =>
-      console.error('Failed to sync game:', err)
-    );
+    if (hierarchyModeRef.current === 'legacy') {
+      const legacyRef = doc(db, 'artifacts', appId, 'public', 'data', 'games', gameObj.id);
+      setDoc(legacyRef, gameObj, { merge: true }).catch((err) =>
+        console.error('Failed to sync legacy game:', err)
+      );
+      return;
+    }
+    const prevCueIds = cueIdsByGameRef.current[gameObj.id] || [];
+    const nextCueIds = Array.isArray(gameObj.cues)
+      ? gameObj.cues.map((c) => c?.id).filter(Boolean)
+      : [];
+    const nextSet = new Set(nextCueIds);
+    const removedCueIds = prevCueIds.filter((id) => !nextSet.has(id));
+    cueIdsByGameRef.current[gameObj.id] = nextCueIds;
+
+    const knownPath = gamePathByIdRef.current[gameObj.id];
+    const targetGame = knownPath
+      ? {
+          ...gameObj,
+          venueId: knownPath.venueId,
+          sportId: knownPath.sportId
+        }
+      : gameObj;
+
+    writeGameToHierarchy(targetGame, { includeCues: true, removedCueIds })
+      .then((refs) => {
+        if (refs) {
+          gamePathByIdRef.current[gameObj.id] = {
+            venueId: refs.venueId,
+            sportId: refs.sportId,
+            venue: refs.venueName,
+            sport: refs.sportName
+          };
+        }
+      })
+      .catch((err) => console.error('Failed to sync game hierarchy:', err));
   };
 
   // Live Clock Tick
@@ -2986,13 +3327,17 @@ export default function App() {
                     ? 'bg-rose-950/70 text-rose-300 border-rose-500/40'
                     : 'bg-slate-900 text-amber-300 border-amber-500/30'
                 }`}
-                title={cloudError || ''}
+                title={cloudError || (cloudSchemaMode === 'v2' ? 'Firestore v2: venues → sports → games → cues (no shows_index)' : cloudSchemaMode === 'migrating' ? 'Migrating flat games to venues → sports → games → cues...' : 'Legacy flat games fallback')}
               >
                 {cloudStatus === 'error' ? <CloudOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
                 {!isOnline
                   ? 'Offline (Using Cache)'
+                  : cloudSchemaMode === 'migrating'
+                  ? 'Migrating Hierarchy...'
                   : cloudStatus === 'synced'
-                  ? 'Cloud Synced'
+                  ? cloudSchemaMode === 'v2'
+                    ? 'Cloud Synced · v2'
+                    : 'Cloud Synced'
                   : cloudStatus === 'error'
                   ? `Offline${cloudError ? `: ${cloudError}` : ''}`
                   : 'Connecting...'}
