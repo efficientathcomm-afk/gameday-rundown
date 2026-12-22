@@ -164,7 +164,7 @@ function expandHometown(hometown) {
   if (!hometown) return '';
   let result = hometown.trim();
   Object.entries(STATE_MAP).forEach(([abbr, full]) => {
-    const escaped = abbr.replace('.', '\\.');
+    const escaped = abbr.replace(/\./g, '\\.');
     const regex = new RegExp(`(,\\s*)${escaped}$`, 'i');
     if (regex.test(result)) {
       result = result.replace(regex, `$1${full}`);
@@ -209,8 +209,8 @@ function parseRosterText(rawText, prefix = 'imp') {
     const num = firstColClean || String(idx + 1);
     const name = cols[1] || 'Unknown Player';
     const pos = cols[2] || 'G';
-    const height = cols[3] || '';
-    const classYear = cols[4] || '';
+    const classYear = cols[3] || '';
+    const height = cols[4] || '';
     const hometown = cols[5] || '';
     const pronunciation = cols[6] || '';
 
@@ -231,27 +231,27 @@ function parseRosterText(rawText, prefix = 'imp') {
   return parsed;
 }
 
-const SAMPLE_HOME_ROSTER_PASTE = `##\tName\tPosition\tHeight\tClass\tHometown\tPronunciation
-2\tCaleb Davis\tG\t6-1\tSr.\tBaltimore, Md.\tKAY-leb DAY-vis
-4\tJordan Miller\tG\t6-3\tJr.\tLancaster, Pa.\tJOR-dan MIL-ler
-5\tAidan Brooks\tG\t6-0\tSo.\tCherry Hill, N.J.\tAY-den BROOKS
-11\tNate Williams\tF\t6-6\tSr.\tAlexandria, Va.\tNAYT WIL-yums
-14\tSamir Patel\tG\t6-2\tFr.\tEdison, N.J.\tsuh-MEER puh-TEL
-22\tLiam O'Connor\tF\t6-7\tJr.\tWest Chester, Pa.\tLEE-am oh-KON-ner
-24\tDevon Ross\tF\t6-5\tSo.\tSilver Spring, Md.\tDEV-on ROSS
-31\tTyler Grant\tF\t6-8\tSr.\tMorristown, N.J.\tTY-ler GRANT
-34\tMarcus Vance\tC\t6-10\tSr.\tHarrisburg, Pa.\tMAR-kus VANCE
-42\tOwen Gallagher\tC\t6-9\tFr.\tWilmington, Del.\tOH-en GAL-uh-her`;
+const SAMPLE_HOME_ROSTER_PASTE = `##\tName\tPos\tCl\tHt\tHometown\tPronunciation
+2\tCaleb Davis\tG\tSr.\t6-1\tBaltimore, Md.\tKAY-leb DAY-vis
+4\tJordan Miller\tG\tJr.\t6-3\tLancaster, Pa.\tJOR-dan MIL-ler
+5\tAidan Brooks\tG\tSo.\t6-0\tCherry Hill, N.J.\tAY-den BROOKS
+11\tNate Williams\tF\tSr.\t6-6\tAlexandria, Va.\tNAYT WIL-yums
+14\tSamir Patel\tG\tFr.\t6-2\tEdison, N.J.\tsuh-MEER puh-TEL
+22\tLiam O'Connor\tF\tJr.\t6-7\tWest Chester, Pa.\tLEE-am oh-KON-ner
+24\tDevon Ross\tF\tSo.\t6-5\tSilver Spring, Md.\tDEV-on ROSS
+31\tTyler Grant\tF\tSr.\t6-8\tMorristown, N.J.\tTY-ler GRANT
+34\tMarcus Vance\tC\tSr.\t6-10\tHarrisburg, Pa.\tMAR-kus VANCE
+42\tOwen Gallagher\tC\tFr.\t6-9\tWilmington, Del.\tOH-en GAL-uh-her`;
 
-const SAMPLE_VISITOR_ROSTER_PASTE = `##\tName\tPosition\tHeight\tClass\tHometown\tPronunciation
-1\tKieran Thorne\tG\t6-0\tJr.\tPrinceton, N.J.\tKEER-an THORN
-3\tMateo Alvarez\tG\t6-2\tSr.\tWhite Plains, N.Y.\tmuh-TAY-oh AL-vuh-rez
-10\tRyan Vance\tG\t6-1\tFr.\tTowson, Md.\tRY-an VANCE
-12\tJulian Mercer\tF\t6-6\tJr.\tBryn Mawr, Pa.\tJOO-lee-an MER-ser
-15\tToby Boone\tG\t6-4\tSo.\tReston, Va.\tTOH-bee BOON
-21\tDamian Kowalski\tF\t6-7\tSr.\tScranton, Pa.\tDAY-mee-an koh-WALL-skee
-25\tElijah Hall\tF\t6-5\tFr.\tNewark, Del.\tih-LY-juh HALL
-33\tBrendan Sterling\tC\t6-9\tSr.\tStamford, Conn.\tBREN-dan STER-ling`;
+const SAMPLE_VISITOR_ROSTER_PASTE = `##\tName\tPos\tCl\tHt\tHometown\tPronunciation
+1\tKieran Thorne\tG\tJr.\t6-0\tPrinceton, N.J.\tKEER-an THORN
+3\tMateo Alvarez\tG\tSr.\t6-2\tWhite Plains, N.Y.\tmuh-TAY-oh AL-vuh-rez
+10\tRyan Vance\tG\tFr.\t6-1\tTowson, Md.\tRY-an VANCE
+12\tJulian Mercer\tF\tJr.\t6-6\tBryn Mawr, Pa.\tJOO-lee-an MER-ser
+15\tToby Boone\tG\tSo.\t6-4\tReston, Va.\tTOH-bee BOON
+21\tDamian Kowalski\tF\tSr.\t6-7\tScranton, Pa.\tDAY-mee-an koh-WALL-skee
+25\tElijah Hall\tF\tFr.\t6-5\tNewark, Del.\tih-LY-juh HALL
+33\tBrendan Sterling\tC\tSr.\t6-9\tStamford, Conn.\tBREN-dan STER-ling`;
 
 // Initial Reusable Read & Cue Library (Scoped by Sport)
 const INITIAL_READ_LIBRARY = [
@@ -1463,12 +1463,11 @@ export default function App() {
       `First, for the visiting ${activeGame.awayTeam.name}:`,
       ...awayLines,
       ...(awayCoachLine ? [awayCoachLine] : []),
-      '',
       `And now, the starting lineup for YOUR ${activeGame.homeTeam.name}:`,
       ...homeLines,
       ...(homeCoachLine ? [homeCoachLine] : []),
-      ...(officialsLine ? ['', officialsLine] : [])
-    ].join('\n');
+      ...(officialsLine ? [officialsLine] : [])
+    ].join('\n\n');
     return { awayLines, homeLines, awayCoachLine, homeCoachLine, officialsLine, fullScript };
   }, [
     activeGame.awayTeam,
@@ -3374,7 +3373,7 @@ export default function App() {
                     <h2 className="text-base font-extrabold text-orange-300 mb-2">
                       {liveCue.title}
                     </h2>
-                    <p className="text-xl md:text-3xl leading-relaxed font-semibold text-white bg-slate-950/90 p-6 rounded-2xl border border-slate-800">
+                    <p className="text-xl md:text-3xl leading-relaxed font-semibold text-white bg-slate-950/90 p-6 rounded-2xl border border-slate-800 whitespace-pre-line">
                       {liveCue.paScript || 'No spoken PA script for this cue.'}
                     </p>
                   </div>
@@ -3595,7 +3594,7 @@ export default function App() {
                             {cue.status}
                           </span>
                         </div>
-                        <p className="text-sm text-slate-200 leading-snug">
+                        <p className="text-sm text-slate-200 leading-snug whitespace-pre-line">
                           {cue.paScript}
                         </p>
                       </div>
@@ -4887,7 +4886,7 @@ export default function App() {
                 </h3>
                 <p className="text-[11px] text-slate-400">
                   Paste tab-, pipe- (<code className="text-slate-300">|</code>), or comma-separated rows:{' '}
-                  <code className="text-amber-300">## | Name | Pos | Ht | Cl | Hometown | Pronunciation</code>
+                  <code className="text-amber-300">## | Name | Pos | Cl | Ht | Hometown | Pronunciation</code>
                 </p>
               </div>
               <button
@@ -4954,8 +4953,8 @@ export default function App() {
               value={importRawText}
               onChange={(e) => setImportRawText(e.target.value)}
               rows={6}
-              placeholder={`##	Name	Pos	Ht	Cl	Hometown	Pronunciation
-2	Caleb Davis	G	6-1	Sr.	Baltimore, Md.	KAY-leb DAY-vis`}
+              placeholder={`##	Name	Pos	Cl	Ht	Hometown	Pronunciation
+2	Caleb Davis	G	Sr.	6-1	Baltimore, Md.	KAY-leb DAY-vis`}
               className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-orange-500 resize-y"
             />
 
@@ -4983,8 +4982,8 @@ export default function App() {
                         <th className="px-2.5 py-1.5 font-black">#</th>
                         <th className="px-2.5 py-1.5 font-black">Name</th>
                         <th className="px-2.5 py-1.5 font-black">Pos</th>
-                        <th className="px-2.5 py-1.5 font-black">Ht</th>
                         <th className="px-2.5 py-1.5 font-black">Cl</th>
+                        <th className="px-2.5 py-1.5 font-black">Ht</th>
                         <th className="px-2.5 py-1.5 font-black">Hometown</th>
                         <th className="px-2.5 py-1.5 font-black">Pronunciation</th>
                       </tr>
@@ -4995,8 +4994,8 @@ export default function App() {
                           <td className="px-2.5 py-1.5 font-mono font-black text-white">#{p.num}</td>
                           <td className="px-2.5 py-1.5 font-bold">{p.name}</td>
                           <td className="px-2.5 py-1.5 text-slate-300">{p.pos}</td>
-                          <td className="px-2.5 py-1.5 font-mono text-slate-300">{p.height}</td>
                           <td className="px-2.5 py-1.5 text-slate-300">{p.classYear}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-slate-300">{p.height}</td>
                           <td className="px-2.5 py-1.5 text-slate-400">{p.hometown}</td>
                           <td className="px-2.5 py-1.5 font-mono text-amber-300/90">{p.pronunciation}</td>
                         </tr>
