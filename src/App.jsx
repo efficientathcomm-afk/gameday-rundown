@@ -870,7 +870,13 @@ export default function App() {
   const [importRawText, setImportRawText] = useState('');
 
   // Auto-Built Starting Lineup Read State
-  const [lineupSortMode, setLineupSortMode] = useState('position'); // 'position' | 'number'
+  const [lineupSortMode, setLineupSortMode] = useState('position'); // 'position' | 'number' | 'click'
+  const [lineupCadence, setLineupCadence] = useState('standard'); // 'standard' | 'arena' | 'compact'
+  const [lineupShowClass, setLineupShowClass] = useState(true);
+  const [lineupShowHometown, setLineupShowHometown] = useState(true);
+  const [lineupShowPronunciation, setLineupShowPronunciation] = useState(true);
+  const [lineupShowCoaches, setLineupShowCoaches] = useState(true);
+  const [lineupShowOfficials, setLineupShowOfficials] = useState(true);
   const [lineupReadTab, setLineupReadTab] = useState('both'); // 'both' | 'away' | 'home'
   const [lineupSyncBanner, setLineupSyncBanner] = useState(false);
 
@@ -1204,16 +1210,40 @@ export default function App() {
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
-        const currentStarters = g[teamKey].roster.filter((p) => p.starter).length;
+        const roster = g[teamKey].roster;
+        const target = roster.find((p) => p.id === playerId);
+        if (!target) return g;
+        const currentStarters = roster.filter((p) => p.starter);
+        if (!target.starter && currentStarters.length >= 5) return g;
+
+        let nextRoster;
+        if (!target.starter) {
+          const maxOrder = currentStarters.reduce(
+            (max, p, idx) => Math.max(max, p.starterOrder || idx + 1),
+            0
+          );
+          nextRoster = roster.map((p) =>
+            p.id === playerId ? { ...p, starter: true, starterOrder: maxOrder + 1 } : p
+          );
+        } else {
+          const remainingSorted = currentStarters
+            .filter((p) => p.id !== playerId)
+            .sort((a, b) => (a.starterOrder || 99) - (b.starterOrder || 99));
+          const orderMap = Object.fromEntries(remainingSorted.map((p, idx) => [p.id, idx + 1]));
+          nextRoster = roster.map((p) =>
+            p.id === playerId
+              ? { ...p, starter: false, starterOrder: null }
+              : p.starter
+              ? { ...p, starterOrder: orderMap[p.id] || null }
+              : p
+          );
+        }
+
         const updated = {
           ...g,
           [teamKey]: {
             ...g[teamKey],
-            roster: g[teamKey].roster.map((p) => {
-              if (p.id !== playerId) return p;
-              if (!p.starter && currentStarters >= 5) return p;
-              return { ...p, starter: !p.starter };
-            })
+            roster: nextRoster
           }
         };
         syncGameDoc(updated);
@@ -1231,7 +1261,7 @@ export default function App() {
           ...g,
           [teamKey]: {
             ...g[teamKey],
-            roster: g[teamKey].roster.map((p) => ({ ...p, starter: false }))
+            roster: g[teamKey].roster.map((p) => ({ ...p, starter: false, starterOrder: null }))
           }
         };
         syncGameDoc(updated);
@@ -1360,6 +1390,12 @@ export default function App() {
     const sortStarters = (list) => {
       const starters = list.filter((p) => p.starter);
       return [...starters].sort((a, b) => {
+        if (lineupSortMode === 'click') {
+          const oa = a.starterOrder || 999;
+          const ob = b.starterOrder || 999;
+          if (oa !== ob) return oa - ob;
+          return (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0);
+        }
         if (lineupSortMode === 'number') {
           return (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0);
         }
@@ -1369,39 +1405,59 @@ export default function App() {
       });
     };
     const formatLine = (p) => {
-      const parts = [
-        p.height ? expandHeight(p.height) : '',
-        p.classYear ? expandClassYear(p.classYear) : '',
-        p.pos ? expandPosition(p.pos) : '',
-        p.hometown ? `from ${expandHometown(p.hometown)}` : ''
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const pron = p.pronunciation ? ` [${p.pronunciation}]` : '';
+      const ht = p.height ? expandHeight(p.height) : '';
+      const cl = lineupShowClass && p.classYear ? expandClassYear(p.classYear) : '';
+      const pos = p.pos ? expandPosition(p.pos) : '';
+      const town = lineupShowHometown && p.hometown ? expandHometown(p.hometown) : '';
+      const pron = lineupShowPronunciation && p.pronunciation ? ` [${p.pronunciation}]` : '';
+
+      if (lineupCadence === 'compact') {
+        const bio = [ht, cl, pos].filter(Boolean).join(' ');
+        const tail = [bio, town].filter(Boolean).join(', ');
+        return `#${p.num}, ${p.name}${pron}${tail ? ` — ${tail}` : ''}!`;
+      }
+      if (lineupCadence === 'arena') {
+        const descriptor = [ht, cl].filter(Boolean).join(' ');
+        const lead = pos ? `At ${pos}${descriptor ? `, a ${descriptor}` : ''}` : descriptor ? `A ${descriptor}` : 'Starting';
+        return `${lead}${town ? ` from ${town}` : ''}... number ${p.num}, ${p.name}${pron}!`;
+      }
+      const parts = [ht, cl, pos, town ? `from ${town}` : ''].filter(Boolean).join(' ');
       return `A ${parts}... #${p.num}, ${p.name}${pron}!`;
     };
     const awayLines = sortStarters(activeGame.awayTeam.roster).map(formatLine);
     const homeLines = sortStarters(activeGame.homeTeam.roster).map(formatLine);
 
-    const awayCoachLine = activeGame.awayTeam.headCoach
-      ? `The ${activeGame.awayTeam.name} are led by Head Coach ${activeGame.awayTeam.headCoach}${
-          activeGame.awayTeam.assistants ? `, assisted by ${activeGame.awayTeam.assistants}.` : '.'
-        }`
-      : '';
-    const homeCoachLine = activeGame.homeTeam.headCoach
-      ? `The ${activeGame.homeTeam.name} are led by Head Coach ${activeGame.homeTeam.headCoach}${
-          activeGame.homeTeam.assistants ? `, assisted by ${activeGame.homeTeam.assistants}.` : '.'
-        }`
-      : '';
+    const awayCoachLine =
+      lineupShowCoaches && activeGame.awayTeam.headCoach
+        ? `The ${activeGame.awayTeam.name} are led by Head Coach ${activeGame.awayTeam.headCoach}${
+            activeGame.awayTeam.assistants ? `, assisted by ${activeGame.awayTeam.assistants}.` : '.'
+          }`
+        : '';
+    const homeCoachLine =
+      lineupShowCoaches && activeGame.homeTeam.headCoach
+        ? `The ${activeGame.homeTeam.name} are led by Head Coach ${activeGame.homeTeam.headCoach}${
+            activeGame.homeTeam.assistants ? `, assisted by ${activeGame.homeTeam.assistants}.` : '.'
+          }`
+        : '';
+
     const off = activeGame.officials || {};
     const officialParts = [
       off.referee ? `Referee ${off.referee}` : '',
       off.umpire1 ? `Umpire ${off.umpire1}` : '',
-      off.umpire2 ? `and Umpire ${off.umpire2}` : ''
+      off.umpire2 ? `Umpire ${off.umpire2}` : ''
     ].filter(Boolean);
-    const officialsLine = officialParts.length
-      ? `Tonight's officials are ${officialParts.join(', ')}.`
-      : '';
+    let officialsJoined = '';
+    if (officialParts.length === 1) {
+      officialsJoined = officialParts[0];
+    } else if (officialParts.length === 2) {
+      officialsJoined = `${officialParts[0]} and ${officialParts[1]}`;
+    } else if (officialParts.length >= 3) {
+      officialsJoined = `${officialParts.slice(0, -1).join(', ')}, and ${officialParts[officialParts.length - 1]}`;
+    }
+    const officialsLine =
+      lineupShowOfficials && officialsJoined
+        ? `Tonight's officials are ${officialsJoined}.`
+        : '';
 
     const fullScript = [
       `First, for the visiting ${activeGame.awayTeam.name}:`,
@@ -1414,7 +1470,18 @@ export default function App() {
       ...(officialsLine ? ['', officialsLine] : [])
     ].join('\n');
     return { awayLines, homeLines, awayCoachLine, homeCoachLine, officialsLine, fullScript };
-  }, [activeGame.awayTeam, activeGame.homeTeam, activeGame.officials, lineupSortMode]);
+  }, [
+    activeGame.awayTeam,
+    activeGame.homeTeam,
+    activeGame.officials,
+    lineupSortMode,
+    lineupCadence,
+    lineupShowClass,
+    lineupShowHometown,
+    lineupShowPronunciation,
+    lineupShowCoaches,
+    lineupShowOfficials
+  ]);
 
   const openStaffModal = () => {
     setStaffDraft({
@@ -2236,9 +2303,11 @@ export default function App() {
             ...updatedCues[targetIdx],
             paScript: generatedLineupData.fullScript
           };
-          return { ...g, cues: updatedCues };
+          const updated = { ...g, cues: updatedCues };
+          syncGameDoc(updated);
+          return updated;
         }
-        return {
+        const updatedNew = {
           ...g,
           cues: [
             {
@@ -2251,7 +2320,7 @@ export default function App() {
               promoReady: true,
               paScript: generatedLineupData.fullScript,
               boardRoutes: [
-                { id: `br-${Date.now()}`, slate: 'Starter Headshot Cards', zone: 'Main Board' }
+                { id: `br-${Date.now()}`, slate: 'Starter Headshot Cards', zone: boardZones[0] || 'Main Board' }
               ],
               audio: 'Anthem -> Intro Beat',
               lighting: 'Intros Blackout + Spot',
@@ -2262,6 +2331,8 @@ export default function App() {
             ...g.cues
           ]
         };
+        syncGameDoc(updatedNew);
+        return updatedNew;
       })
     );
     setLineupSyncBanner(true);
@@ -3363,14 +3434,26 @@ export default function App() {
                     >
                       Coaches &amp; Officials
                     </button>
-                    <button
-                      onClick={() =>
-                        setLineupSortMode(lineupSortMode === 'position' ? 'number' : 'position')
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 text-[11px] font-bold cursor-pointer"
+                    <select
+                      value={lineupSortMode}
+                      onChange={(e) => setLineupSortMode(e.target.value)}
+                      className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-bold cursor-pointer"
+                      title="Starting lineup intro order"
                     >
-                      Order: {lineupSortMode === 'position' ? 'G → F → C' : 'Jersey #'}
-                    </button>
+                      <option value="position">Order: G → F → C</option>
+                      <option value="number">Order: Jersey #</option>
+                      <option value="click">Order: Click (★1–5)</option>
+                    </select>
+                    <select
+                      value={lineupCadence}
+                      onChange={(e) => setLineupCadence(e.target.value)}
+                      className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-sky-300 border border-slate-700 text-[11px] font-bold cursor-pointer"
+                      title="Spoken PA cadence style"
+                    >
+                      <option value="standard">Style: Standard</option>
+                      <option value="arena">Style: Arena Intro</option>
+                      <option value="compact">Style: Compact</option>
+                    </select>
                     <button
                       onClick={pushGeneratedLineupToCue}
                       className="px-3 py-1 rounded-lg bg-[#043371] hover:bg-blue-700 text-white text-[11px] font-black shadow cursor-pointer"
@@ -3378,6 +3461,26 @@ export default function App() {
                       {lineupSyncBanner ? '✓ Pushed!' : 'Push to Lineup Cue'}
                     </button>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-300">
+                  {[
+                    { label: 'Class', checked: lineupShowClass, set: setLineupShowClass },
+                    { label: 'Hometown', checked: lineupShowHometown, set: setLineupShowHometown },
+                    { label: 'Pronunciation', checked: lineupShowPronunciation, set: setLineupShowPronunciation },
+                    { label: 'Coaches', checked: lineupShowCoaches, set: setLineupShowCoaches },
+                    { label: 'Officials', checked: lineupShowOfficials, set: setLineupShowOfficials }
+                  ].map((opt) => (
+                    <label key={opt.label} className="inline-flex items-center gap-1.5 font-bold cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={opt.checked}
+                        onChange={(e) => opt.set(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
                 </div>
 
                 <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm leading-relaxed text-slate-100">
@@ -3693,14 +3796,23 @@ export default function App() {
                             <div className="flex items-center gap-2 min-w-0">
                               <button
                                 onClick={() => togglePlayerStarter(side, player.id)}
-                                className={`text-base leading-none cursor-pointer ${
+                                className={`leading-none cursor-pointer flex items-center gap-0.5 ${
                                   player.starter
-                                    ? 'text-amber-400'
-                                    : 'text-slate-700 hover:text-slate-400'
+                                    ? 'text-amber-400 text-base'
+                                    : 'text-slate-700 hover:text-slate-400 text-base'
                                 }`}
-                                title={player.starter ? 'Starter Selected' : 'Set as Starter'}
+                                title={
+                                  player.starter
+                                    ? `Starter Selected${player.starterOrder ? ` (#${player.starterOrder} click order)` : ''}`
+                                    : 'Set as Starter'
+                                }
                               >
-                                ★
+                                <span>★</span>
+                                {player.starter && player.starterOrder && (
+                                  <span className="font-mono text-[10px] font-black text-amber-300">
+                                    {player.starterOrder}
+                                  </span>
+                                )}
                               </button>
                               <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-slate-800 text-white w-8 text-center shrink-0">
                                 #{player.num}
