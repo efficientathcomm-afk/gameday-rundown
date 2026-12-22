@@ -1112,29 +1112,7 @@ export default function App() {
   });
 
   // Dead-Ball Substitution Queue & Handoff State
-  const [subQueue, setSubQueue] = useState([
-    {
-      id: 'sub-initial-1',
-      side: 'home',
-      teamShort: 'GETT',
-      playerIn: {
-        id: 'h8',
-        num: '24',
-        name: 'Devon Ross',
-        pronunciation: 'DEV-on ROSS'
-      },
-      playerOut: {
-        id: 'h4',
-        num: '22',
-        name: 'Liam O’Connor',
-        pronunciation: 'LEE-am oh-KON-ner'
-      },
-      notifyVideo: true,
-      notifyMusic: true,
-      notifyStats: true,
-      queuedAt: '1st Half'
-    }
-  ]);
+  const [subQueue, setSubQueue] = useState([]);
   const [announcedSubsLog, setAnnouncedSubsLog] = useState([]);
   const [showSubsLog, setShowSubsLog] = useState(false);
   const [subBuilderSide, setSubBuilderSide] = useState('home');
@@ -1324,6 +1302,79 @@ export default function App() {
       if (m === null) return match;
       return formatMinutesToClockTime(m + deltaMins);
     });
+  };
+
+  // Cue Duration Helpers: exact video/GFX length (durationSec) or spoken PA word-count estimate
+  const parseDurationInput = (val) => {
+    if (val === null || val === undefined) return null;
+    const raw = String(val).trim().toLowerCase().replace(/s$/, '');
+    if (!raw) return null;
+    const mmss = raw.match(/^(\d{1,3}):([0-5]\d)$/);
+    if (mmss) {
+      return parseInt(mmss[1], 10) * 60 + parseInt(mmss[2], 10);
+    }
+    if (/^\d+$/.test(raw)) {
+      const secs = parseInt(raw, 10);
+      return secs > 0 ? secs : null;
+    }
+    return null;
+  };
+
+  const formatDurationShort = (secs) => {
+    const safe = Math.max(0, Math.round(secs || 0));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const getCueDurationInfo = (cue) => {
+    if (!cue) return null;
+    if (typeof cue.durationSec === 'number' && cue.durationSec > 0) {
+      return {
+        seconds: cue.durationSec,
+        exact: true,
+        label: formatDurationShort(cue.durationSec)
+      };
+    }
+    const script = (cue.paScript || '').trim();
+    if (!script) return null;
+    const words = script.split(/\s+/).filter(Boolean).length;
+    if (words === 0) return null;
+    // Arena PA pace: ~140 words/min (~2.33 words/sec), rounded up to nearest 5s
+    const rawSec = words / (140 / 60);
+    const estSec = Math.max(5, Math.ceil(rawSec / 5) * 5);
+    return {
+      seconds: estSec,
+      exact: false,
+      label: `~${formatDurationShort(estSec)} est.`
+    };
+  };
+
+  const chainNextCueOffset = (cueId) => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const idx = g.cues.findIndex((c) => c.id === cueId);
+        if (idx < 0) return g;
+        const curr = g.cues[idx];
+        const currOffset = parseTipOffsetSeconds(curr.trigger);
+        const dur = getCueDurationInfo(curr);
+        if (currOffset === null || !dur) return g;
+        // Find next cue in the same phase
+        let nextIdx = idx + 1;
+        while (nextIdx < g.cues.length && g.cues[nextIdx].phase !== curr.phase) {
+          nextIdx += 1;
+        }
+        if (nextIdx >= g.cues.length) return g;
+        const nextOffset = Math.min(0, currOffset + dur.seconds);
+        const updatedCues = g.cues.map((c, i) =>
+          i === nextIdx ? { ...c, trigger: formatTipOffsetLabel(nextOffset) } : c
+        );
+        const updatedGame = { ...g, cues: updatedCues };
+        syncGameDoc(updatedGame);
+        return updatedGame;
+      })
+    );
   };
 
   const getOffsetTipTimeFromNow = (offsetMins) => {
@@ -2541,10 +2592,18 @@ export default function App() {
 
   const saveCueModal = (cueData) => {
     const offsetSec = parseTipOffsetSeconds(cueData.trigger);
-    const normalizedCue =
-      offsetSec !== null
-        ? { ...cueData, trigger: formatTipOffsetLabel(offsetSec) }
-        : cueData;
+    const { durationInput, ...restCueData } = cueData;
+    const parsedDur =
+      durationInput !== undefined
+        ? parseDurationInput(durationInput)
+        : typeof cueData.durationSec === 'number' && cueData.durationSec > 0
+        ? cueData.durationSec
+        : null;
+    const normalizedCue = {
+      ...restCueData,
+      trigger: offsetSec !== null ? formatTipOffsetLabel(offsetSec) : restCueData.trigger,
+      durationSec: parsedDur || null
+    };
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
@@ -3072,12 +3131,49 @@ export default function App() {
         shortName: (newGameForm.awayShort || newGameForm.awayName.slice(0, 4)).toUpperCase(),
         roster: []
       },
-      cues: activeGame.cues.map((c, idx) => ({
-        ...c,
-        id: `c-${Date.now()}-${idx}`,
-        status: idx === 0 ? 'queued' : 'queued',
-        promoReady: false
-      }))
+      cues: (() => {
+        const stamp = Date.now();
+        const isLineupItem = (c) =>
+          Boolean(c.lineupGroup) || (c.title || '').toLowerCase().includes('lineup');
+        const firstLineupIdx = activeGame.cues.findIndex(isLineupItem);
+        const nonLineup = activeGame.cues
+          .filter((c) => !isLineupItem(c))
+          .map((c, idx) => ({
+            ...c,
+            id: `c-${stamp}-${idx}`,
+            status: 'queued',
+            promoReady: false
+          }));
+        const placeholderCue = {
+          id: `cue-lineup-placeholder-${stamp}`,
+          phase: 'pregame',
+          trigger: '-03:00',
+          title: 'Starting Lineups (Placeholder)',
+          status: 'queued',
+          broadcastRead: true,
+          promoReady: false,
+          durationSec: 120,
+          paScript: 'Placeholder — move with ↑/↓ arrows, then click "Push Individual Lineup Cues" in Rosters & Timeouts.',
+          boardRoutes: [{ id: `br-ph-${stamp}`, slate: 'GFX: Starting Lineups (TBD)', zone: boardZones[0] || 'Main Board' }],
+          audio: 'Intro Bed',
+          lighting: 'Intros Blackout + Spot',
+          broadcast: 'Starter Lower-Third Cards',
+          promoNotes: '',
+          bandCue: ''
+        };
+        let insertIdx = firstLineupIdx;
+        if (insertIdx < 0) {
+          const anthemIdx = nonLineup.findIndex((c) => (c.title || '').toLowerCase().includes('anthem'));
+          insertIdx = anthemIdx >= 0 ? anthemIdx + 1 : 0;
+        } else {
+          insertIdx = Math.min(firstLineupIdx, nonLineup.length);
+        }
+        return [
+          ...nonLineup.slice(0, insertIdx),
+          placeholderCue,
+          ...nonLineup.slice(insertIdx)
+        ];
+      })()
     };
 
     setGames((prev) => [newGame, ...prev]);
@@ -4131,14 +4227,15 @@ export default function App() {
 
             {activeRole === 'pa' && (
               <button
-                onClick={() =>
-                  dispatchControlRoomNote('Sub #24 entering at next whistle — pronounce "DEV-on Ross"', 'pa')
-                }
+                onClick={() => {
+                  setNoteTarget('producer');
+                  setIsSendNoteOpen(true);
+                }}
                 className="bg-slate-950/80 hover:bg-slate-900 text-amber-300 border border-amber-400/30 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                title="Simulate receiving an urgent pop-up note from Control Room"
+                title="Send a quick note to the Producer booth"
               >
-                <BellRing className="w-3.5 h-3.5" />
-                <span>Test Note</span>
+                <Send className="w-3.5 h-3.5" />
+                <span>Note to Producer</span>
               </button>
             )}
           </div>
@@ -5264,6 +5361,34 @@ export default function App() {
                         <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
                           {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                         </span>
+                        {(() => {
+                          const dur = getCueDurationInfo(cue);
+                          if (!dur) return null;
+                          const canChain = parseTipOffsetSeconds(cue.trigger) !== null;
+                          return (
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-lg border ${
+                                  dur.exact
+                                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-slate-900 text-slate-400 border-slate-700'
+                                }`}
+                                title={dur.exact ? 'Exact cue duration' : 'Estimated spoken PA read length (~140 wpm)'}
+                              >
+                                {dur.label}
+                              </span>
+                              {canChain && activeRole === 'producer' && (
+                                <button
+                                  onClick={() => chainNextCueOffset(cue.id)}
+                                  className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-800 hover:bg-emerald-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
+                                  title="Set next cue's offset to this cue's start + duration"
+                                >
+                                  Chain →
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })()}
                         {cue.lineupGroup && (
                           <span
                             className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${
@@ -5502,6 +5627,7 @@ export default function App() {
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {[
+                  { id: 'producer', label: 'Producer' },
                   { id: 'pa', label: 'PA Tablet' },
                   { id: 'promo', label: 'Promo Mobile' },
                   { id: 'band', label: 'Band' },
@@ -5860,6 +5986,35 @@ export default function App() {
                   placeholder="e.g. First Media Timeout Sponsor Read"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
                 />
+              </div>
+              <div className="w-36">
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Duration (Opt.)
+                </label>
+                <input
+                  type="text"
+                  value={
+                    editingCue.durationInput !== undefined
+                      ? editingCue.durationInput
+                      : editingCue.durationSec
+                      ? formatDurationShort(editingCue.durationSec)
+                      : ''
+                  }
+                  onChange={(e) =>
+                    setEditingCue({ ...editingCue, durationInput: e.target.value })
+                  }
+                  placeholder="1:30 or 90s"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-emerald-300"
+                />
+                {(() => {
+                  const rawIn = editingCue.durationInput;
+                  const parsed = rawIn !== undefined ? parseDurationInput(rawIn) : editingCue.durationSec;
+                  if (parsed) return null;
+                  const est = getCueDurationInfo({ paScript: editingCue.paScript });
+                  return est ? (
+                    <p className="mt-0.5 text-[9px] font-mono text-slate-400">{est.label}</p>
+                  ) : null;
+                })()}
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-bold text-purple-300 pt-5 cursor-pointer">
                 <input
