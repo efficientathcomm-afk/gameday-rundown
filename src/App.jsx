@@ -783,7 +783,7 @@ const LIBRARY_SPORTS = [
   'Baseball / Softball'
 ];
 
-const QUICK_PA_NOTES = [
+const DEFAULT_QUICK_PA_NOTES = [
   'Sub #24 in at next whistle',
   'Read sponsor tag after free throws',
   'Shorten media timeout to :30',
@@ -826,6 +826,9 @@ export default function App() {
   const [activeGameId, setActiveGameId] = useState(INITIAL_GAMES[0].id);
   const [readLibrary, setReadLibrary] = useState(INITIAL_READ_LIBRARY);
   const [boardZones, setBoardZones] = useState(DEFAULT_BOARD_ZONES);
+  const [quickNotes, setQuickNotes] = useState(DEFAULT_QUICK_PA_NOTES);
+  const [isManagingQuickNotes, setIsManagingQuickNotes] = useState(false);
+  const [newQuickNoteInput, setNewQuickNoteInput] = useState('');
   const [editingLibItem, setEditingLibItem] = useState(null);
   const [isNewLibItem, setIsNewLibItem] = useState(false);
   const [isZonesModalOpen, setIsZonesModalOpen] = useState(false);
@@ -1786,11 +1789,23 @@ export default function App() {
       (err) => console.error('Firestore videoZones listener error:', err)
     );
 
+    const quickNotesRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quickNotes');
+    const unsubQuickNotes = onSnapshot(
+      quickNotesRef,
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data().notes)) {
+          setQuickNotes(snap.data().notes);
+        }
+      },
+      (err) => console.error('Firestore quickNotes listener error:', err)
+    );
+
     return () => {
       unsubGames();
       unsubLive();
       unsubLibrary();
       unsubZones();
+      unsubQuickNotes();
     };
   }, [user, activeGameId]);
 
@@ -2099,6 +2114,36 @@ export default function App() {
       { zones, updatedAt: Date.now() },
       { merge: true }
     ).catch((err) => console.error('syncVideoZones error:', err));
+  };
+
+  const syncQuickNotes = (notes) => {
+    if (!user) return;
+    setDoc(
+      doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quickNotes'),
+      { notes, updatedAt: Date.now() },
+      { merge: true }
+    ).catch((err) => console.error('syncQuickNotes error:', err));
+  };
+
+  const addQuickNote = (text) => {
+    const cleaned = (text || '').trim();
+    if (!cleaned || quickNotes.includes(cleaned)) return;
+    const next = [...quickNotes, cleaned];
+    setQuickNotes(next);
+    syncQuickNotes(next);
+    setNewQuickNoteInput('');
+  };
+
+  const removeQuickNote = (idx) => {
+    const next = quickNotes.filter((_, i) => i !== idx);
+    setQuickNotes(next);
+    syncQuickNotes(next);
+  };
+
+  const resetQuickNotes = () => {
+    const next = [...DEFAULT_QUICK_PA_NOTES];
+    setQuickNotes(next);
+    syncQuickNotes(next);
   };
 
   const openZonesModal = () => {
@@ -4490,26 +4535,103 @@ export default function App() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
-                Quick Control Room Presets
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_PA_NOTES.map((preset) => (
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] font-bold uppercase text-slate-400">
+                  Quick Control Room Presets ({quickNotes.length})
+                </label>
+                <div className="flex items-center gap-2">
+                  {isManagingQuickNotes && (
+                    <button
+                      type="button"
+                      onClick={resetQuickNotes}
+                      className="text-[10px] font-bold text-slate-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      Reset Defaults
+                    </button>
+                  )}
                   <button
-                    key={preset}
-                    onClick={() => setNoteText(preset)}
-                    className="text-left text-[11px] bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 px-2.5 py-1 rounded-lg cursor-pointer"
+                    type="button"
+                    onClick={() => setIsManagingQuickNotes((prev) => !prev)}
+                    className="text-[10px] font-black uppercase text-sky-400 hover:text-sky-300 cursor-pointer"
                   >
-                    {preset}
+                    {isManagingQuickNotes ? 'Done' : 'Manage'}
                   </button>
-                ))}
+                </div>
               </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {quickNotes.map((preset, idx) => (
+                  <div
+                    key={`${preset}-${idx}`}
+                    className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setNoteText(preset)}
+                      className="text-left text-[11px] hover:bg-slate-800 text-slate-200 px-2.5 py-1 cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                    {isManagingQuickNotes && (
+                      <button
+                        type="button"
+                        onClick={() => removeQuickNote(idx)}
+                        className="px-1.5 py-1 text-slate-500 hover:text-rose-300 hover:bg-rose-950/60 border-l border-slate-800 cursor-pointer"
+                        title="Delete quick note"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {quickNotes.length === 0 && (
+                  <span className="text-[11px] text-slate-500 italic">
+                    No saved quick notes yet.
+                  </span>
+                )}
+              </div>
+
+              {isManagingQuickNotes && (
+                <div className="flex gap-1.5 mt-2">
+                  <input
+                    value={newQuickNoteInput}
+                    onChange={(e) => setNewQuickNoteInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newQuickNoteInput.trim()) {
+                        e.preventDefault();
+                        addQuickNote(newQuickNoteInput);
+                      }
+                    }}
+                    placeholder="Add reusable quick note..."
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => addQuickNote(newQuickNoteInput)}
+                    disabled={!newQuickNoteInput.trim()}
+                    className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-black cursor-pointer"
+                  >
+                    + Add
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
-                Message
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-bold uppercase text-slate-400">
+                  Message
+                </label>
+                {noteText.trim() && !quickNotes.includes(noteText.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => addQuickNote(noteText)}
+                    className="text-[10px] font-black text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Save as Quick Note
+                  </button>
+                )}
+              </div>
               <textarea
                 rows={2}
                 value={noteText}
