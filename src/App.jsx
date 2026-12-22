@@ -72,6 +72,27 @@ const auth = getAuth(firebaseApp);
 const db = getFirestore(firebaseApp);
 const appId = typeof __app_id !== 'undefined' ? __app_id : 'gameday-run-of-show';
 
+// Safe localStorage Offline Cache Helpers (Dead-Spot Resilience)
+const CACHE_PREFIX = 'gros_cache_v1_';
+const readLocalCache = (key, fallback) => {
+  try {
+    const raw = window.localStorage.getItem(CACHE_PREFIX + key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+const writeLocalCache = (key, value) => {
+  try {
+    window.localStorage.setItem(CACHE_PREFIX + key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+};
+
+
 // Abbreviation Expanders for Spoken PA Delivery
 const POS_MAP = {
   G: 'Guard',
@@ -823,11 +844,11 @@ export default function App() {
   });
 
   // Games & Library State
-  const [games, setGames] = useState(INITIAL_GAMES);
+  const [games, setGames] = useState(() => readLocalCache('games', INITIAL_GAMES));
   const [activeGameId, setActiveGameId] = useState(INITIAL_GAMES[0].id);
-  const [readLibrary, setReadLibrary] = useState(INITIAL_READ_LIBRARY);
-  const [boardZones, setBoardZones] = useState(DEFAULT_BOARD_ZONES);
-  const [quickNotes, setQuickNotes] = useState(DEFAULT_QUICK_PA_NOTES);
+  const [readLibrary, setReadLibrary] = useState(() => readLocalCache('library', INITIAL_READ_LIBRARY));
+  const [boardZones, setBoardZones] = useState(() => readLocalCache('videoZones', DEFAULT_BOARD_ZONES));
+  const [quickNotes, setQuickNotes] = useState(() => readLocalCache('quickNotes', DEFAULT_QUICK_PA_NOTES));
   const [isManagingQuickNotes, setIsManagingQuickNotes] = useState(false);
   const [newQuickNoteInput, setNewQuickNoteInput] = useState('');
   const [editingLibItem, setEditingLibItem] = useState(null);
@@ -844,6 +865,32 @@ export default function App() {
   const [activeAlert, setActiveAlert] = useState(null); // { id, fromRole, target, text, sentAt, acknowledged, ackBy?, ackAt?, replyText? }
   const [alertLog, setAlertLog] = useState([]); // newest-first message history synced via liveState
   const [isAlertLogOpen, setIsAlertLogOpen] = useState(false);
+
+  // Offline Resilience & Printable Packet Modal State
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printRole, setPrintRole] = useState('producer');
+  const [printIncludeRosters, setPrintIncludeRosters] = useState(true);
+  const [printIncludeLineups, setPrintIncludeLineups] = useState(true);
+
+  // Persist key state to localStorage for venue dead spots
+  useEffect(() => { writeLocalCache('games', games); }, [games]);
+  useEffect(() => { writeLocalCache('library', readLibrary); }, [readLibrary]);
+  useEffect(() => { writeLocalCache('videoZones', boardZones); }, [boardZones]);
+  useEffect(() => { writeLocalCache('quickNotes', quickNotes); }, [quickNotes]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Cue Editor Modal State
   const [editingCue, setEditingCue] = useState(null);
@@ -2272,6 +2319,205 @@ export default function App() {
     setIsLibraryOpen(true);
   };
 
+  const escapeHtml = (str = '') =>
+    String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const buildPrintablePacketHtml = () => {
+    const roleMeta = ROLES.find((r) => r.id === printRole) || ROLES[0];
+    const homeColors = getTeamColors('home');
+    const awayColors = getTeamColors('away');
+    const cues = activeGame.cues || [];
+
+    const filteredCues = cues.filter((c) => {
+      if (printRole === 'pa') return Boolean(c.paScript?.trim());
+      if (printRole === 'board') return (c.boardRoutes || []).some((r) => r.slate?.trim());
+      if (printRole === 'musicstats') return Boolean(c.audio?.trim());
+      if (printRole === 'promo') return Boolean(c.promoNotes?.trim());
+      if (printRole === 'band') return Boolean(c.bandCue?.trim());
+      if (printRole === 'broadcast') return Boolean(c.broadcast?.trim() || c.broadcastRead);
+      return true;
+    });
+
+    const formatRoutes = (routes = []) =>
+      routes
+        .filter((r) => r.slate?.trim())
+        .map((r) => `<div><strong>${escapeHtml(r.zone)}:</strong> ${escapeHtml(r.slate)}</div>`)
+        .join('');
+
+    const rowsHtml = filteredCues
+      .map((c) => {
+        const triggerCell = `<td class="mono nowrap">${escapeHtml(c.trigger || '')}<div class="phase">${escapeHtml(c.phase || '')}</div></td>`;
+        const titleCell = `<td><strong>${escapeHtml(c.title || '')}</strong>${c.broadcastRead ? '<div class="tag">SIMULCAST</div>' : ''}</td>`;
+        if (printRole === 'pa') {
+          return `<tr>${triggerCell}${titleCell}<td class="script">${escapeHtml(c.paScript || '')}</td></tr>`;
+        }
+        if (printRole === 'board') {
+          return `<tr>${triggerCell}${titleCell}<td>${formatRoutes(c.boardRoutes)}</td></tr>`;
+        }
+        if (printRole === 'musicstats') {
+          return `<tr>${triggerCell}${titleCell}<td>${escapeHtml(c.audio || '')}</td></tr>`;
+        }
+        if (printRole === 'promo') {
+          return `<tr><td class="check">☐</td>${triggerCell}${titleCell}<td>${escapeHtml(c.promoNotes || '')}</td></tr>`;
+        }
+        if (printRole === 'band') {
+          return `<tr>${triggerCell}${titleCell}<td><strong>${escapeHtml(c.bandCue || '')}</strong></td></tr>`;
+        }
+        if (printRole === 'broadcast') {
+          return `<tr>${triggerCell}${titleCell}<td>${escapeHtml(c.broadcast || '')}</td></tr>`;
+        }
+        // Producer Master full table
+        return `<tr>
+          ${triggerCell}
+          ${titleCell}
+          <td class="script small">${escapeHtml(c.paScript || '')}</td>
+          <td class="small">${formatRoutes(c.boardRoutes)}</td>
+          <td class="small">${[
+            c.audio ? `<div><strong>Audio:</strong> ${escapeHtml(c.audio)}</div>` : '',
+            c.lighting ? `<div><strong>Lights:</strong> ${escapeHtml(c.lighting)}</div>` : '',
+            c.broadcast ? `<div><strong>Bcast:</strong> ${escapeHtml(c.broadcast)}</div>` : '',
+            c.promoNotes ? `<div><strong>Promo:</strong> ${escapeHtml(c.promoNotes)}</div>` : '',
+            c.bandCue ? `<div><strong>Band:</strong> ${escapeHtml(c.bandCue)}</div>` : ''
+          ].join('')}</td>
+        </tr>`;
+      })
+      .join('');
+
+    let headCols = '';
+    if (printRole === 'producer') {
+      headCols = '<th>Trigger</th><th>Cue</th><th>PA Script</th><th>Board / TV Routes</th><th>Dept Notes</th>';
+    } else if (printRole === 'promo') {
+      headCols = '<th>Done</th><th>Trigger</th><th>Cue</th><th>Promo Crew Notes</th>';
+    } else if (printRole === 'pa') {
+      headCols = '<th>Trigger</th><th>Cue</th><th>Spoken PA Script</th>';
+    } else if (printRole === 'board') {
+      headCols = '<th>Trigger</th><th>Cue</th><th>Slate → Zone Routes</th>';
+    } else if (printRole === 'musicstats') {
+      headCols = '<th>Trigger</th><th>Cue</th><th>Audio / Music Cue</th>';
+    } else if (printRole === 'band') {
+      headCols = '<th>Trigger</th><th>Cue</th><th>Band Instruction</th>';
+    } else {
+      headCols = '<th>Trigger</th><th>Cue</th><th>Broadcast / Stream Cue</th>';
+    }
+
+    const renderTeamTable = (team, colors, label) => {
+      const rows = (team.roster || [])
+        .map(
+          (p) => `<tr>
+            <td class="mono">${p.starter ? `★${p.starterOrder || ''}` : ''}</td>
+            <td class="mono"><strong>#${escapeHtml(p.num)}</strong></td>
+            <td><strong>${escapeHtml(p.name)}</strong></td>
+            <td>${escapeHtml(p.pos || '')}</td>
+            <td>${escapeHtml(p.classYear || '')}</td>
+            <td class="mono">${escapeHtml(p.height || '')}</td>
+            <td>${escapeHtml(p.hometown || '')}</td>
+            <td class="mono small">${escapeHtml(p.pronunciation || '')}</td>
+          </tr>`
+        )
+        .join('');
+      return `
+        <div class="team-card">
+          <div class="team-head" style="background:${escapeHtml(colors.primary)}; color:#fff;">
+            <span>${label}: ${escapeHtml(team.name)}</span>
+            ${team.headCoach ? `<span class="coach">HC: ${escapeHtml(team.headCoach)}${team.assistants ? ` • Asst: ${escapeHtml(team.assistants)}` : ''}</span>` : ''}
+          </div>
+          <table>
+            <thead><tr><th>★</th><th>#</th><th>Name</th><th>Pos</th><th>Cl</th><th>Ht</th><th>Hometown</th><th>Pronunciation</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="8">No players listed.</td></tr>'}</tbody>
+          </table>
+        </div>`;
+    };
+
+    const off = activeGame.officials || {};
+    const officialsBar = [off.referee ? `Ref: ${escapeHtml(off.referee)}` : '', off.umpire1 ? `U1: ${escapeHtml(off.umpire1)}` : '', off.umpire2 ? `U2: ${escapeHtml(off.umpire2)}` : '']
+      .filter(Boolean)
+      .join(' &nbsp;•&nbsp; ');
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>${escapeHtml(activeGame.shortTitle)} — ${escapeHtml(roleMeta.short)} Packet</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px; background: #fff; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 2px solid #043371; }
+  .print-btn { background: #CC4E00; color: #fff; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 800; cursor: pointer; }
+  h1 { margin: 0; font-size: 22px; }
+  .meta { font-size: 12px; color: #475569; margin-top: 3px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: #043371; margin: 20px 0 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; }
+  th { background: #f1f5f9; font-weight: 800; text-transform: uppercase; font-size: 10px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .nowrap { white-space: nowrap; }
+  .phase { font-size: 9px; text-transform: uppercase; color: #64748b; margin-top: 2px; }
+  .script { white-space: pre-line; line-height: 1.45; }
+  .small { font-size: 10px; }
+  .check { text-align: center; font-size: 16px; width: 32px; }
+  .tag { display: inline-block; margin-top: 3px; padding: 1px 5px; background: #f3e8ff; color: #6b21a8; border-radius: 4px; font-size: 9px; font-weight: 800; }
+  .lineup-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #CC4E00; padding: 12px; white-space: pre-line; font-size: 12px; line-height: 1.5; margin-bottom: 16px; }
+  .team-card { margin-bottom: 16px; break-inside: avoid; }
+  .team-head { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; font-weight: 800; font-size: 12px; border-radius: 6px 6px 0 0; }
+  .coach { font-weight: 600; font-size: 10px; opacity: 0.92; }
+  @media print { .no-print { display: none !important; } body { margin: 12px; } }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <h1>${escapeHtml(activeGame.title)}</h1>
+      <div class="meta">${escapeHtml(activeGame.venue)} • ${escapeHtml(activeGame.sport)} • Tip ${escapeHtml(activeGame.tipTime)} • Role: <strong>${escapeHtml(roleMeta.label)}</strong> (${filteredCues.length} cues)</div>
+    </div>
+    <button class="print-btn no-print" onclick="window.print()">Print / Save PDF</button>
+  </div>
+
+  <h2>Cue Sheet (${escapeHtml(roleMeta.short)})</h2>
+  <table>
+    <thead><tr>${headCols}</tr></thead>
+    <tbody>${rowsHtml || '<tr><td colspan="5">No cues populated for this role.</td></tr>'}</tbody>
+  </table>
+
+  ${printIncludeLineups && generatedLineupData.fullScript ? `<h2>Auto-Built Starting Lineups Read</h2><div class="lineup-box">${escapeHtml(generatedLineupData.fullScript)}</div>` : ''}
+
+  ${printIncludeRosters ? `
+    <h2>Rosters &amp; Pronunciations</h2>
+    ${officialsBar ? `<div class="meta" style="margin-bottom:8px;"><strong>Officials:</strong> ${officialsBar}</div>` : ''}
+    ${renderTeamTable(activeGame.homeTeam, homeColors, 'HOME')}
+    ${renderTeamTable(activeGame.awayTeam, awayColors, 'VISITOR')}
+  ` : ''}
+</body>
+</html>`;
+  };
+
+  const openPrintPacketWindow = () => {
+    const html = buildPrintablePacketHtml();
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    } else {
+      downloadPrintPacketHtml();
+    }
+  };
+
+  const downloadPrintPacketHtml = () => {
+    const html = buildPrintablePacketHtml();
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeGame.shortTitle || 'gameday').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${printRole}-packet.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   // Send Control Room Note -> Pop-Up Alert (+ append to Alert History Log)
   const dispatchControlRoomNote = (customMsg = noteText, target = noteTarget) => {
     if (!customMsg.trim()) return;
@@ -2743,7 +2989,9 @@ export default function App() {
                 title={cloudError || ''}
               >
                 {cloudStatus === 'error' ? <CloudOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
-                {cloudStatus === 'synced'
+                {!isOnline
+                  ? 'Offline (Using Cache)'
+                  : cloudStatus === 'synced'
                   ? 'Cloud Synced'
                   : cloudStatus === 'error'
                   ? `Offline${cloudError ? `: ${cloudError}` : ''}`
@@ -3076,13 +3324,28 @@ export default function App() {
                 </span>
                 <span
                   className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
-                    cloudStatus === 'synced'
+                    !isOnline
+                      ? 'bg-rose-950/90 text-rose-300 border-rose-500/50'
+                      : cloudStatus === 'synced'
                       ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
                       : 'bg-amber-950/80 text-amber-300 border-amber-500/40'
                   }`}
+                  title={!isOnline ? 'Viewing offline localStorage cache' : 'Cloud sync status'}
                 >
-                  {cloudStatus === 'synced' ? '● Live Sync' : '● Syncing'}
+                  {!isOnline ? '● Offline (Cached)' : cloudStatus === 'synced' ? '● Live Sync' : '● Syncing'}
                 </span>
+                <button
+                  onClick={() => {
+                    setPrintRole(activeRole);
+                    setPrintIncludeRosters(activeRole === 'producer' || activeRole === 'pa');
+                    setPrintIncludeLineups(activeRole === 'producer' || activeRole === 'pa');
+                    setIsPrintModalOpen(true);
+                  }}
+                  className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-950/70 hover:bg-slate-950 text-emerald-300 border border-white/10 cursor-pointer"
+                  title="Open printable role-filtered cue sheet & roster backup packet"
+                >
+                  Print
+                </button>
                 <button
                   onClick={() => setShowLaunchpad(true)}
                   className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-950/70 hover:bg-slate-950 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
@@ -6420,6 +6683,93 @@ export default function App() {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 12: PRINTABLE ROLE-FILTERED CUE SHEET & ROSTER PACKET           */}
+      {/* ===================================================================== */}
+      {isPrintModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white">Printable Backup Packet</h3>
+                <p className="text-[11px] text-slate-400">
+                  Wi-Fi backup filtered strictly by role for {activeGame.shortTitle}.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsPrintModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">
+                  Role Filter
+                </label>
+                <select
+                  value={printRole}
+                  onChange={(e) => setPrintRole(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                >
+                  {ROLES.map((r) => (
+                    <option key={r.id} value={r.id}>{r.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2 font-bold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printIncludeLineups}
+                  onChange={(e) => setPrintIncludeLineups(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>Include Auto-Built Starting Lineups Read</span>
+              </label>
+
+              <label className="flex items-center gap-2 font-bold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printIncludeRosters}
+                  onChange={(e) => setPrintIncludeRosters(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>Include Home &amp; Visitor Rosters + Pronunciations</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={downloadPrintPacketHtml}
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                Download .html
+              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsPrintModalOpen(false)}
+                  className="px-3 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => {
+                    openPrintPacketWindow();
+                    setIsPrintModalOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow cursor-pointer"
+                >
+                  Open Print View
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
