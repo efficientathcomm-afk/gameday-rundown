@@ -837,7 +837,9 @@ export default function App() {
   const [isSendNoteOpen, setIsSendNoteOpen] = useState(false);
   const [noteTarget, setNoteTarget] = useState('pa'); // 'pa' | 'promo' | 'band' | 'board' | 'all'
   const [noteText, setNoteText] = useState('');
-  const [activeAlert, setActiveAlert] = useState(null); // { id, target, text, sentAt, acknowledged }
+  const [activeAlert, setActiveAlert] = useState(null); // { id, fromRole, target, text, sentAt, acknowledged, ackBy?, ackAt?, replyText? }
+  const [alertLog, setAlertLog] = useState([]); // newest-first message history synced via liveState
+  const [isAlertLogOpen, setIsAlertLogOpen] = useState(false);
 
   // Cue Editor Modal State
   const [editingCue, setEditingCue] = useState(null);
@@ -1167,6 +1169,8 @@ export default function App() {
     setActiveGameId(targetGameId);
     setTrackerStateByGame((prev) => ({ ...prev, [targetGameId]: freshTracker }));
     setSubQueue([]);
+    setAlertLog([]);
+    setActiveAlert(null);
     setCueUndoStack([]);
     setFoulUndoStack([]);
     setCountdownRunning(false);
@@ -1177,6 +1181,8 @@ export default function App() {
       countdownRunning: false,
       countdownMode: 'pregame',
       subQueue: [],
+      alertLog: [],
+      activeAlert: null,
       tracker: freshTracker
     });
   };
@@ -1744,6 +1750,7 @@ export default function App() {
           if (data.countdownMode) setCountdownMode(data.countdownMode);
           if (typeof data.allowPaClockControl === 'boolean') setAllowPaClockControl(data.allowPaClockControl);
           if (data.activeAlert !== undefined) setActiveAlert(data.activeAlert);
+          if (Array.isArray(data.alertLog)) setAlertLog(data.alertLog);
           if (Array.isArray(data.subQueue)) setSubQueue(data.subQueue);
           if (data.tracker) {
             setTrackerStateByGame((prev) => ({ ...prev, [activeGameId]: data.tracker }));
@@ -2219,28 +2226,49 @@ export default function App() {
     setIsLibraryOpen(true);
   };
 
-  // Send Control Room Note -> Pop-Up Alert
+  // Send Control Room Note -> Pop-Up Alert (+ append to Alert History Log)
   const dispatchControlRoomNote = (customMsg = noteText, target = noteTarget) => {
     if (!customMsg.trim()) return;
     const alertObj = {
       id: `alert-${Date.now()}`,
+      fromRole: activeRole,
       target,
       text: customMsg.trim(),
       sentAt: clockStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      acknowledged: false
+      acknowledged: false,
+      ackBy: null,
+      ackAt: null,
+      replyText: ''
     };
+    const nextLog = [alertObj, ...alertLog].slice(0, 50);
     setActiveAlert(alertObj);
-    pushLiveState({ activeAlert: alertObj });
+    setAlertLog(nextLog);
+    pushLiveState({ activeAlert: alertObj, alertLog: nextLog });
     setNoteText('');
     setIsSendNoteOpen(false);
   };
 
-  const acknowledgeAlert = () => {
-    setActiveAlert((prev) => {
-      const next = prev ? { ...prev, acknowledged: true } : null;
-      pushLiveState({ activeAlert: next });
-      return next;
-    });
+  const acknowledgeAlert = (replyText = '') => {
+    if (!activeAlert) return;
+    const stamp = clockStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const updatedAlert = {
+      ...activeAlert,
+      acknowledged: true,
+      ackBy: activeRole,
+      ackAt: stamp,
+      replyText: replyText || activeAlert.replyText || ''
+    };
+    const nextLog = alertLog.some((entry) => entry.id === updatedAlert.id)
+      ? alertLog.map((entry) => (entry.id === updatedAlert.id ? updatedAlert : entry))
+      : [updatedAlert, ...alertLog].slice(0, 50);
+    setActiveAlert(updatedAlert);
+    setAlertLog(nextLog);
+    pushLiveState({ activeAlert: updatedAlert, alertLog: nextLog });
+  };
+
+  const clearAlertLog = () => {
+    setAlertLog([]);
+    pushLiveState({ alertLog: [] });
   };
 
   // Create New Game from Launchpad Wizard
@@ -2808,7 +2836,7 @@ export default function App() {
       {/* POP-UP CONTROL ROOM ALERT BANNER / MODAL FOR TARGETED ROLE */}
       {shouldShowAlertOnCurrentRole && (
         <div className="fixed inset-x-0 top-16 z-50 px-4 flex justify-center animate-bounce">
-          <div className="max-w-2xl w-full bg-gradient-to-r from-[#CC4E00] via-amber-600 to-[#CC4E00] text-white rounded-2xl p-4 shadow-2xl border-2 border-white flex items-center justify-between gap-4">
+          <div className="max-w-3xl w-full bg-gradient-to-r from-[#CC4E00] via-amber-600 to-[#CC4E00] text-white rounded-2xl p-4 shadow-2xl border-2 border-white flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-slate-950/30 flex items-center justify-center shrink-0">
                 <BellRing className="w-5 h-5 text-white" />
@@ -2824,12 +2852,23 @@ export default function App() {
                 </p>
               </div>
             </div>
-            <button
-              onClick={acknowledgeAlert}
-              className="px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-900 text-white text-xs font-black uppercase tracking-wider shrink-0 flex items-center gap-1.5 shadow-lg cursor-pointer"
-            >
-              <Check className="w-4 h-4" /> Acknowledge
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {['Copy', 'Hold 30s', 'Need Sub #'].map((reply) => (
+                <button
+                  key={reply}
+                  onClick={() => acknowledgeAlert(reply)}
+                  className="px-2.5 py-2 rounded-xl bg-white/95 hover:bg-white text-slate-950 text-[11px] font-black shadow cursor-pointer"
+                >
+                  {reply}
+                </button>
+              ))}
+              <button
+                onClick={() => acknowledgeAlert('')}
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-900 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> Ack
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2896,18 +2935,27 @@ export default function App() {
                 >
                   <LogOut className="w-2.5 h-2.5" /> Switch
                 </button>
+                <button
+                  onClick={() => setIsAlertLogOpen(true)}
+                  className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-950/70 hover:bg-slate-950 text-sky-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                  title="Open Alert History & Message Log"
+                >
+                  <BellRing className="w-2.5 h-2.5" /> Log ({alertLog.length})
+                </button>
                 {activeAlert && (
-                  <span
-                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
+                  <button
+                    onClick={() => setIsAlertLogOpen(true)}
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border cursor-pointer ${
                       activeAlert.acknowledged
                         ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
                         : 'bg-amber-500 text-slate-950 border-white animate-pulse'
                     }`}
+                    title="View alert details & reply history"
                   >
                     {activeAlert.acknowledged
-                      ? `✓ ${activeAlert.target.toUpperCase()} Ack`
+                      ? `✓ ${activeAlert.target.toUpperCase()}${activeAlert.replyText ? `: ${activeAlert.replyText}` : ' Ack'}`
                       : `● Alert ${activeAlert.target.toUpperCase()}`}
-                  </span>
+                  </button>
                 )}
               </div>
             </div>
@@ -4422,6 +4470,8 @@ export default function App() {
                   { id: 'promo', label: 'Promo Mobile' },
                   { id: 'band', label: 'Band' },
                   { id: 'board', label: 'Video Board' },
+                  { id: 'musicstats', label: 'Music/Stats' },
+                  { id: 'broadcast', label: 'Broadcast' },
                   { id: 'all', label: 'All Devices' }
                 ].map((t) => (
                   <button
@@ -6005,6 +6055,105 @@ export default function App() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 11: ALERT HISTORY / MESSAGE LOG DRAWER                          */}
+      {/* ===================================================================== */}
+      {isAlertLogOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex justify-end">
+          <div className="bg-slate-900 border-l border-slate-700 max-w-md w-full h-full p-5 shadow-2xl flex flex-col justify-between overflow-y-auto">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-5 h-5 text-amber-400" />
+                  <div>
+                    <h3 className="text-base font-black text-white">Alert History &amp; Log</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Live comms &amp; quick replies for {activeGame.shortTitle}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {activeRole === 'producer' && (
+                    <button
+                      onClick={() => {
+                        setIsAlertLogOpen(false);
+                        setIsSendNoteOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
+                    >
+                      + Alert
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setIsAlertLogOpen(false)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {alertLog.length === 0 ? (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-6 text-center text-xs text-slate-400">
+                  No control-room alerts sent for this game yet.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {alertLog.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl p-3 border space-y-1.5 ${
+                        entry.acknowledged
+                          ? 'bg-slate-950/80 border-slate-800'
+                          : 'bg-amber-950/35 border-amber-500/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-black uppercase px-1.5 py-0.5 rounded bg-[#043371] text-blue-200">
+                            {(entry.fromRole || 'producer').toUpperCase()} → {(entry.target || 'all').toUpperCase()}
+                          </span>
+                          <span className="font-mono text-slate-400">{entry.sentAt}</span>
+                        </div>
+                        {entry.acknowledged ? (
+                          <span className="font-black text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 px-1.5 py-0.5 rounded">
+                            ✓ {entry.replyText ? entry.replyText : 'Ack'}
+                            {entry.ackBy ? ` (${entry.ackBy.toUpperCase()})` : ''}
+                          </span>
+                        ) : (
+                          <span className="font-black text-amber-300 animate-pulse">
+                            Pending
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-semibold text-slate-100 leading-snug">
+                        {entry.text}
+                      </p>
+                      {entry.ackAt && (
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          Responded at {entry.ackAt}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {activeRole === 'producer' && alertLog.length > 0 && (
+              <div className="pt-3 mt-4 border-t border-slate-800 flex justify-end">
+                <button
+                  onClick={clearAlertLog}
+                  className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-rose-900/60 border border-slate-700 text-slate-300 hover:text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Clear Log
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
