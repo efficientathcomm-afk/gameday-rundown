@@ -755,12 +755,32 @@ const ROLES = [
   { id: 'broadcast', label: 'Broadcast / Stream', short: 'Broadcast', icon: Radio, desc: 'Commercial Breaks, Mic Opens & Lower Thirds' }
 ];
 
-const BOARD_ZONES = [
+const DEFAULT_BOARD_ZONES = [
   'Main Board',
   'Ribbon / Fascia',
   "Scorer's Table LED",
   'Broadcast Feed',
   'Aux / Concourse'
+];
+
+const LIBRARY_CATEGORIES = [
+  'Sponsor Read',
+  'Pregame',
+  'In-Game Promo',
+  'Halftime',
+  'Postgame',
+  'Game Ops / Band',
+  'Saved Template'
+];
+
+const LIBRARY_SPORTS = [
+  'All Sports',
+  'Basketball',
+  'Football',
+  'Soccer',
+  'Lacrosse',
+  'Volleyball',
+  'Baseball / Softball'
 ];
 
 const QUICK_PA_NOTES = [
@@ -805,6 +825,12 @@ export default function App() {
   const [games, setGames] = useState(INITIAL_GAMES);
   const [activeGameId, setActiveGameId] = useState(INITIAL_GAMES[0].id);
   const [readLibrary, setReadLibrary] = useState(INITIAL_READ_LIBRARY);
+  const [boardZones, setBoardZones] = useState(DEFAULT_BOARD_ZONES);
+  const [editingLibItem, setEditingLibItem] = useState(null);
+  const [isNewLibItem, setIsNewLibItem] = useState(false);
+  const [isZonesModalOpen, setIsZonesModalOpen] = useState(false);
+  const [zonesDraft, setZonesDraft] = useState(DEFAULT_BOARD_ZONES);
+  const [newZoneInput, setNewZoneInput] = useState('');
 
   // Connect-As Role State
   const [activeRole, setActiveRole] = useState('producer'); // 'producer' | 'pa' | 'board' | 'musicstats' | 'promo' | 'band' | 'broadcast'
@@ -1665,9 +1691,33 @@ export default function App() {
       }
     );
 
+    const libraryRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'library');
+    const unsubLibrary = onSnapshot(
+      libraryRef,
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data().items)) {
+          setReadLibrary(snap.data().items);
+        }
+      },
+      (err) => console.error('Firestore library listener error:', err)
+    );
+
+    const zonesRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'videoZones');
+    const unsubZones = onSnapshot(
+      zonesRef,
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data().zones) && snap.data().zones.length > 0) {
+          setBoardZones(snap.data().zones);
+        }
+      },
+      (err) => console.error('Firestore videoZones listener error:', err)
+    );
+
     return () => {
       unsubGames();
       unsubLive();
+      unsubLibrary();
+      unsubZones();
     };
   }, [user, activeGameId]);
 
@@ -1960,6 +2010,93 @@ export default function App() {
     setIsNewCueModal(false);
   };
 
+  const syncLibraryItems = (items) => {
+    if (!user) return;
+    setDoc(
+      doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'library'),
+      { items, updatedAt: Date.now() },
+      { merge: true }
+    ).catch((err) => console.error('syncLibraryItems error:', err));
+  };
+
+  const syncVideoZones = (zones) => {
+    if (!user) return;
+    setDoc(
+      doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'videoZones'),
+      { zones, updatedAt: Date.now() },
+      { merge: true }
+    ).catch((err) => console.error('syncVideoZones error:', err));
+  };
+
+  const openZonesModal = () => {
+    setZonesDraft([...boardZones]);
+    setNewZoneInput('');
+    setIsZonesModalOpen(true);
+  };
+
+  const saveZonesConfig = () => {
+    const cleaned = zonesDraft.map((z) => (z || '').trim()).filter(Boolean);
+    const unique = cleaned.filter((z, idx) => cleaned.indexOf(z) === idx);
+    if (unique.length === 0) return;
+    setBoardZones(unique);
+    syncVideoZones(unique);
+    setIsZonesModalOpen(false);
+  };
+
+  const openNewLibraryItem = () => {
+    setIsNewLibItem(true);
+    setEditingLibItem({
+      id: `lib-${Date.now()}`,
+      sport: activeGame.sport || 'All Sports',
+      category: 'Sponsor Read',
+      title: '',
+      trigger: 'Media TO / Dead Ball',
+      broadcastRead: false,
+      paScript: '',
+      boardRoutes: [],
+      audio: '',
+      lighting: '',
+      broadcast: '',
+      promoNotes: '',
+      bandCue: ''
+    });
+  };
+
+  const openEditLibraryItem = (item) => {
+    setIsNewLibItem(false);
+    setEditingLibItem({
+      ...item,
+      boardRoutes: (item.boardRoutes || []).map((r, i) => ({
+        ...r,
+        id: r.id || `lr-${Date.now()}-${i}`
+      }))
+    });
+  };
+
+  const saveLibraryItem = (e) => {
+    e?.preventDefault();
+    if (!editingLibItem || !editingLibItem.title.trim()) return;
+    const cleaned = {
+      ...editingLibItem,
+      title: editingLibItem.title.trim(),
+      trigger: editingLibItem.trigger?.trim() || 'Dead Ball',
+      boardRoutes: (editingLibItem.boardRoutes || []).filter((r) => r.slate?.trim())
+    };
+    const nextList = isNewLibItem
+      ? [cleaned, ...readLibrary]
+      : readLibrary.map((it) => (it.id === cleaned.id ? cleaned : it));
+    setReadLibrary(nextList);
+    syncLibraryItems(nextList);
+    setEditingLibItem(null);
+    setIsNewLibItem(false);
+  };
+
+  const deleteLibraryItem = (itemId) => {
+    const nextList = readLibrary.filter((it) => it.id !== itemId);
+    setReadLibrary(nextList);
+    syncLibraryItems(nextList);
+  };
+
   // Insert from Reusable Read Library
   const insertFromLibrary = (item) => {
     const newCue = {
@@ -1983,9 +2120,12 @@ export default function App() {
     };
 
     setGames((prev) =>
-      prev.map((g) =>
-        g.id === activeGame.id ? { ...g, cues: [...g.cues, newCue] } : g
-      )
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = { ...g, cues: [...g.cues, newCue] };
+        syncGameDoc(updated);
+        return updated;
+      })
     );
     setIsLibraryOpen(false);
   };
@@ -2007,7 +2147,9 @@ export default function App() {
       promoNotes: cue.promoNotes || '',
       bandCue: cue.bandCue || ''
     };
-    setReadLibrary((prev) => [entry, ...prev]);
+    const nextList = [entry, ...readLibrary];
+    setReadLibrary(nextList);
+    syncLibraryItems(nextList);
     setIsLibraryOpen(true);
   };
 
@@ -3866,8 +4008,17 @@ export default function App() {
                 })}
               </div>
 
-              {activeRole === 'producer' && (
-                <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={openZonesModal}
+                  className="bg-slate-950/90 hover:bg-slate-800 text-sky-300 border border-sky-500/35 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  title="Configure available Video / TV routing zones"
+                >
+                  <Tv className="w-3.5 h-3.5" />
+                  <span>Zones ({boardZones.length})</span>
+                </button>
+                {activeRole === 'producer' && (
+                  <>
                   <button
                     onClick={() => setIsLibraryOpen(true)}
                     className="bg-slate-800 hover:bg-slate-700 text-orange-300 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -3884,7 +4035,7 @@ export default function App() {
                         title: '',
                         broadcastRead: false,
                         paScript: '',
-                        boardRoutes: [{ id: `br-${Date.now()}`, slate: '', zone: 'Main Board' }],
+                        boardRoutes: [{ id: `br-${Date.now()}`, slate: '', zone: boardZones[0] || 'Main Board' }],
                         audio: '',
                         lighting: '',
                         broadcast: '',
@@ -3897,8 +4048,9 @@ export default function App() {
                     <Plus className="w-3.5 h-3.5" />
                     <span>New Cue</span>
                   </button>
-                </div>
-              )}
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Cues List */}
@@ -4244,12 +4396,20 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-                <button
-                  onClick={() => setIsLibraryOpen(false)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={openNewLibraryItem}
+                    className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> New
+                  </button>
+                  <button
+                    onClick={() => setIsLibraryOpen(false)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Target Phase Selector + Search */}
@@ -4308,12 +4468,28 @@ export default function App() {
                           {item.title}
                         </h4>
                       </div>
-                      <button
-                        onClick={() => insertFromLibrary(item)}
-                        className="px-3 py-1.5 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] text-white text-xs font-black shrink-0 cursor-pointer"
-                      >
-                        + Insert
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => openEditLibraryItem(item)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                          title="Edit library template"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => deleteLibraryItem(item.id)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-400 hover:text-white cursor-pointer"
+                          title="Delete library template"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => insertFromLibrary(item)}
+                          className="px-3 py-1.5 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] text-white text-xs font-black cursor-pointer"
+                        >
+                          + Insert
+                        </button>
+                      </div>
                     </div>
 
                     {item.paScript && (
@@ -4437,21 +4613,30 @@ export default function App() {
                 <label className="text-[11px] font-black uppercase text-sky-400">
                   Video Board & Broadcast Routing (Slate → Zone)
                 </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditingCue({
-                      ...editingCue,
-                      boardRoutes: [
-                        ...(editingCue.boardRoutes || []),
-                        { id: `br-${Date.now()}`, slate: '', zone: 'Main Board' }
-                      ]
-                    })
-                  }
-                  className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  + Add Route
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openZonesModal}
+                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-sky-300 border border-sky-500/40 text-[11px] font-bold cursor-pointer"
+                  >
+                    Edit Zones
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingCue({
+                        ...editingCue,
+                        boardRoutes: [
+                          ...(editingCue.boardRoutes || []),
+                          { id: `br-${Date.now()}`, slate: '', zone: boardZones[0] || 'Main Board' }
+                        ]
+                      })
+                    }
+                    className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    + Add Route
+                  </button>
+                </div>
               </div>
               {(editingCue.boardRoutes || []).map((route, rIdx) => (
                 <div key={route.id} className="flex items-center gap-2">
@@ -4475,7 +4660,7 @@ export default function App() {
                     }}
                     className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-sky-300 font-bold"
                   >
-                    {BOARD_ZONES.map((z) => (
+                    {(boardZones.includes(route.zone) ? boardZones : [route.zone, ...boardZones].filter(Boolean)).map((z) => (
                       <option key={z} value={z}>
                         {z}
                       </option>
@@ -5326,6 +5511,388 @@ export default function App() {
               >
                 Save Tip Time
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 9: ADD / EDIT REUSABLE LIBRARY TEMPLATE                         */}
+      {/* ===================================================================== */}
+      {editingLibItem && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+          <form
+            onSubmit={saveLibraryItem}
+            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white">
+                  {isNewLibItem ? 'New Library Template' : 'Edit Library Template'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Saved templates sync across devices and can be inserted into any game phase.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLibItem(null);
+                  setIsNewLibItem(false);
+                }}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="sm:col-span-2">
+                <label className="block font-bold uppercase text-[10px] text-slate-400 mb-1">
+                  Template Title *
+                </label>
+                <input
+                  required
+                  value={editingLibItem.title}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, title: e.target.value })}
+                  placeholder="e.g. Adams County Ortho Sponsor Read"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-slate-400 mb-1">
+                  Default Trigger
+                </label>
+                <input
+                  value={editingLibItem.trigger || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, trigger: e.target.value })}
+                  placeholder="Media TO / Dead Ball"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-slate-400 mb-1">
+                  Sport Scope
+                </label>
+                <select
+                  value={editingLibItem.sport || 'All Sports'}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, sport: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                >
+                  {LIBRARY_SPORTS.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-slate-400 mb-1">
+                  Category
+                </label>
+                <select
+                  value={editingLibItem.category || 'Sponsor Read'}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, category: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                >
+                  {LIBRARY_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-center gap-2 font-bold text-purple-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!!editingLibItem.broadcastRead}
+                    onChange={(e) =>
+                      setEditingLibItem({ ...editingLibItem, broadcastRead: e.target.checked })
+                    }
+                    className="accent-purple-500"
+                  />
+                  <span>On Broadcast Stream</span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-orange-400 mb-1">
+                Spoken PA Script
+              </label>
+              <textarea
+                rows={3}
+                value={editingLibItem.paScript || ''}
+                onChange={(e) => setEditingLibItem({ ...editingLibItem, paScript: e.target.value })}
+                placeholder="Write the exact read for the PA announcer..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              />
+            </div>
+
+            <div className="bg-sky-950/25 border border-sky-500/30 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-black uppercase text-sky-400">
+                  Video Board &amp; Broadcast Routing (Slate → Zone)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openZonesModal}
+                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-sky-300 border border-sky-500/40 text-[11px] font-bold cursor-pointer"
+                  >
+                    Edit Zones
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingLibItem({
+                        ...editingLibItem,
+                        boardRoutes: [
+                          ...(editingLibItem.boardRoutes || []),
+                          { id: `lr-${Date.now()}`, slate: '', zone: boardZones[0] || 'Main Board' }
+                        ]
+                      })
+                    }
+                    className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    + Add Route
+                  </button>
+                </div>
+              </div>
+              {(editingLibItem.boardRoutes || []).map((route, rIdx) => (
+                <div key={route.id} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={route.slate}
+                    onChange={(e) => {
+                      const updated = [...editingLibItem.boardRoutes];
+                      updated[rIdx] = { ...route, slate: e.target.value };
+                      setEditingLibItem({ ...editingLibItem, boardRoutes: updated });
+                    }}
+                    placeholder="Slate / Asset name..."
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <select
+                    value={route.zone}
+                    onChange={(e) => {
+                      const updated = [...editingLibItem.boardRoutes];
+                      updated[rIdx] = { ...route, zone: e.target.value };
+                      setEditingLibItem({ ...editingLibItem, boardRoutes: updated });
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-sky-300 font-bold"
+                  >
+                    {(boardZones.includes(route.zone) ? boardZones : [route.zone, ...boardZones].filter(Boolean)).map((z) => (
+                      <option key={z} value={z}>{z}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const updated = editingLibItem.boardRoutes.filter((_, i) => i !== rIdx);
+                      setEditingLibItem({ ...editingLibItem, boardRoutes: updated });
+                    }}
+                    className="p-1.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-emerald-400 mb-1">
+                  Audio / Music Cue
+                </label>
+                <input
+                  value={editingLibItem.audio || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, audio: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-amber-400 mb-1">
+                  Lighting Cue
+                </label>
+                <input
+                  value={editingLibItem.lighting || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, lighting: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-purple-400 mb-1">
+                  Broadcast / Stream Note
+                </label>
+                <input
+                  value={editingLibItem.broadcast || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, broadcast: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase text-[10px] text-pink-400 mb-1">
+                  Promo Crew Note
+                </label>
+                <input
+                  value={editingLibItem.promoNotes || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, promoNotes: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold uppercase text-[10px] text-cyan-400 mb-1">
+                  Band / Pep Band Cue
+                </label>
+                <input
+                  value={editingLibItem.bandCue || ''}
+                  onChange={(e) => setEditingLibItem({ ...editingLibItem, bandCue: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLibItem(null);
+                  setIsNewLibItem(false);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow cursor-pointer"
+              >
+                {isNewLibItem ? 'Add to Library' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 10: CONFIGURE VIDEO / TV ROUTING ZONES                          */}
+      {/* ===================================================================== */}
+      {isZonesModalOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Tv className="w-4 h-4 text-sky-400" />
+                  Video / TV Routing Zones
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Add, rename, reorder, or remove Slate → Zone destinations across all cues &amp; templates.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsZonesModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                value={newZoneInput}
+                onChange={(e) => setNewZoneInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newZoneInput.trim()) {
+                    e.preventDefault();
+                    setZonesDraft([...zonesDraft, newZoneInput.trim()]);
+                    setNewZoneInput('');
+                  }
+                }}
+                placeholder="e.g. vMix Program, GoStream Pull-Away, Lobby TV..."
+                className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              />
+              <button
+                onClick={() => {
+                  if (!newZoneInput.trim()) return;
+                  setZonesDraft([...zonesDraft, newZoneInput.trim()]);
+                  setNewZoneInput('');
+                }}
+                className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-black text-white cursor-pointer flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+
+            <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+              {zonesDraft.map((z, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5"
+                >
+                  <input
+                    value={z}
+                    onChange={(e) => {
+                      const next = [...zonesDraft];
+                      next[idx] = e.target.value;
+                      setZonesDraft(next);
+                    }}
+                    className="flex-1 bg-transparent text-xs font-bold text-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => {
+                      const next = [...zonesDraft];
+                      [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                      setZonesDraft(next);
+                    }}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300 cursor-pointer"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === zonesDraft.length - 1}
+                    onClick={() => {
+                      const next = [...zonesDraft];
+                      [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                      setZonesDraft(next);
+                    }}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300 cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zonesDraft.length <= 1}
+                    onClick={() => setZonesDraft(zonesDraft.filter((_, i) => i !== idx))}
+                    className="p-1 rounded bg-slate-800 hover:bg-rose-700 disabled:opacity-30 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => setZonesDraft([...DEFAULT_BOARD_ZONES])}
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Reset Defaults
+              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsZonesModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={saveZonesConfig}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-black text-white shadow cursor-pointer"
+                >
+                  Save Zones
+                </button>
+              </div>
             </div>
           </div>
         </div>
