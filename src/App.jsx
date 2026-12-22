@@ -47,7 +47,8 @@ import {
   CloudOff,
   LogOut,
   BarChart3,
-  Timer
+  Timer,
+  Palette
 } from 'lucide-react';
 
 // Firebase Initialization (using provided project config, with environment override fallback)
@@ -363,6 +364,8 @@ const INITIAL_GAMES = [
     homeTeam: {
       name: 'Gettysburg Bullets',
       shortName: 'GETT',
+      primaryColor: '#043371',
+      accentColor: '#CC4E00',
       roster: [
         { id: 'h1', num: '2', name: 'Caleb Davis', pos: 'G', height: '6-1', classYear: 'Sr.', hometown: 'Baltimore, Md.', pronunciation: 'KAY-leb DAY-vis', fouls: 1, starter: true },
         { id: 'h2', num: '4', name: 'Jordan Miller', pos: 'G', height: '6-3', classYear: 'Jr.', hometown: 'Lancaster, Pa.', pronunciation: 'JOR-dan MIL-ler', fouls: 2, starter: true },
@@ -379,6 +382,8 @@ const INITIAL_GAMES = [
     awayTeam: {
       name: 'Franklin & Marshall Diplomats',
       shortName: 'F&M',
+      primaryColor: '#002F6C',
+      accentColor: '#94A3B8',
       roster: [
         { id: 'a1', num: '1', name: 'Kieran Thorne', pos: 'G', height: '6-0', classYear: 'Jr.', hometown: 'Princeton, N.J.', pronunciation: 'KEER-an THORN', fouls: 2, starter: true },
         { id: 'a2', num: '3', name: 'Mateo Alvarez', pos: 'G', height: '6-2', classYear: 'Sr.', hometown: 'White Plains, N.Y.', pronunciation: 'muh-TAY-oh AL-vuh-rez', fouls: 1, starter: true },
@@ -855,13 +860,22 @@ export default function App() {
     umpire2: ''
   });
 
+  // Team Colors Customization Modal State
+  const [isColorsModalOpen, setIsColorsModalOpen] = useState(false);
+  const [colorsDraft, setColorsDraft] = useState({
+    homePrimary: '#043371',
+    homeAccent: '#CC4E00',
+    awayPrimary: '#334155',
+    awayAccent: '#94A3B8'
+  });
+
   // Configurable Timeout Rules Modal State
   const [isTimeoutRulesOpen, setIsTimeoutRulesOpen] = useState(false);
   const [timeoutRulesDraft, setTimeoutRulesDraft] = useState({
     presetName: "NCAA Men's (Non-Media)",
-    fullCount: 3,
+    fullCount: 4,
     thirtyCount: 2,
-    fullLabel: 'F',
+    fullLabel: '75',
     thirtyLabel: '30',
     applyReset: true
   });
@@ -903,21 +917,27 @@ export default function App() {
   const [trackerStateByGame, setTrackerStateByGame] = useState({
     'mbb-fm-2026': {
       period: '1st Half',
+      timeoutPresetName: "NCAA Men's (Non-Media)",
+      fullLabel: '75',
+      thirtyLabel: '30',
       homePeriodFouls: 6,
       awayPeriodFouls: 8,
-      homeFullUsed: [true, false, false],
+      homeFullUsed: [true, false, false, false],
       homeThirtyUsed: [false, false],
-      awayFullUsed: [true, true, false],
+      awayFullUsed: [true, true, false, false],
       awayThirtyUsed: [true, false]
     },
     'wbb-jhu-2026': {
       period: 'Q1',
+      timeoutPresetName: "NCAA Women's (Non-Media)",
+      fullLabel: '60',
+      thirtyLabel: '30',
       homePeriodFouls: 4,
       awayPeriodFouls: 5,
-      homeFullUsed: [false, false, false],
-      homeThirtyUsed: [true, false],
-      awayFullUsed: [true, false, false],
-      awayThirtyUsed: [false, false]
+      homeFullUsed: [false, false],
+      homeThirtyUsed: [true, false, false],
+      awayFullUsed: [true, false],
+      awayThirtyUsed: [false, false, false]
     },
     'fb-muhl-2026': {
       period: 'Q1',
@@ -1198,13 +1218,129 @@ export default function App() {
     setIsStaffModalOpen(false);
   };
 
-  const TIMEOUT_PRESETS = [
-    { name: "NCAA Men's (Non-Media)", fullCount: 4, thirtyCount: 2, fullLabel: '75', thirtyLabel: '30' },
-    { name: "NCAA Men's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
-    { name: "NCAA Women's (Non-Media)", fullCount: 2, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
-    { name: "NCAA Women's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
-    { name: 'High School (NFHS)', fullCount: 3, thirtyCount: 2, fullLabel: 'F', thirtyLabel: '30' }
+  const TEAM_COLOR_SWATCHES = [
+    { label: 'Gettysburg Blue', hex: '#043371' },
+    { label: 'Gettysburg Orange', hex: '#CC4E00' },
+    { label: 'Navy', hex: '#0F172A' },
+    { label: 'Royal Blue', hex: '#1D4ED8' },
+    { label: 'Slate', hex: '#334155' },
+    { label: 'Crimson', hex: '#991B1B' },
+    { label: 'Scarlet', hex: '#DC2626' },
+    { label: 'Maroon', hex: '#6D1D3B' },
+    { label: 'Forest Green', hex: '#14532D' },
+    { label: 'Emerald', hex: '#059669' },
+    { label: 'Purple', hex: '#581C87' },
+    { label: 'Gold', hex: '#CA8A04' },
+    { label: 'Teal', hex: '#0F766E' },
+    { label: 'Charcoal', hex: '#1E293B' }
   ];
+
+  const getTeamColors = (side) => {
+    const team = side === 'home' ? activeGame.homeTeam : activeGame.awayTeam;
+    if (side === 'home') {
+      return {
+        primary: team?.primaryColor || '#043371',
+        accent: team?.accentColor || '#CC4E00'
+      };
+    }
+    return {
+      primary: team?.primaryColor || '#334155',
+      accent: team?.accentColor || '#94A3B8'
+    };
+  };
+
+  const openColorsModal = () => {
+    const home = getTeamColors('home');
+    const away = getTeamColors('away');
+    setColorsDraft({
+      homePrimary: home.primary,
+      homeAccent: home.accent,
+      awayPrimary: away.primary,
+      awayAccent: away.accent
+    });
+    setIsColorsModalOpen(true);
+  };
+
+  const saveTeamColors = () => {
+    const cleanHex = (val, fallback) => {
+      const trimmed = (val || '').trim();
+      return /^#[0-9A-Fa-f]{6}$/.test(trimmed) ? trimmed : fallback;
+    };
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          homeTeam: {
+            ...g.homeTeam,
+            primaryColor: cleanHex(colorsDraft.homePrimary, '#043371'),
+            accentColor: cleanHex(colorsDraft.homeAccent, '#CC4E00')
+          },
+          awayTeam: {
+            ...g.awayTeam,
+            primaryColor: cleanHex(colorsDraft.awayPrimary, '#334155'),
+            accentColor: cleanHex(colorsDraft.awayAccent, '#94A3B8')
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    setIsColorsModalOpen(false);
+  };
+
+  const TIMEOUT_PRESETS = [
+    {
+      name: "NCAA Men's (Non-Media)",
+      fullCount: 4,
+      thirtyCount: 2,
+      fullLabel: '75',
+      thirtyLabel: '30',
+      note: '4 Full (75s) + 2×30s per game. Max 3 timeouts carry over into the 2nd Half; +1 Full per OT.'
+    },
+    {
+      name: "NCAA Men's (Media TOs)",
+      fullCount: 1,
+      thirtyCount: 3,
+      fullLabel: '60',
+      thirtyLabel: '30',
+      note: '1 Full (60s) + 3×30s per game alongside electronic media timeouts. Max 2×30s carry over to 2H; +1 Full per OT.'
+    },
+    {
+      name: "NCAA Women's (Non-Media)",
+      fullCount: 2,
+      thirtyCount: 3,
+      fullLabel: '60',
+      thirtyLabel: '30',
+      note: '2 Full (60s) + 3×30s per game. All unused timeouts carry over between quarters and halves; +1 Full per OT.'
+    },
+    {
+      name: "NCAA Women's (Media TOs)",
+      fullCount: 1,
+      thirtyCount: 3,
+      fullLabel: '60',
+      thirtyLabel: '30',
+      note: '1 Full (60s) + 3×30s per game with 4-quarter media timeout format. +1 Full per OT.'
+    },
+    {
+      name: 'High School (NFHS)',
+      fullCount: 3,
+      thirtyCount: 2,
+      fullLabel: 'F',
+      thirtyLabel: '30',
+      note: '3 Full (60s) + 2×30s per game. +1 Full timeout awarded for each overtime period.'
+    }
+  ];
+
+  const resetAllTimeoutPips = () => {
+    updateTracker((t) => ({
+      ...t,
+      homeFullUsed: Array(t.homeFullUsed?.length ?? 4).fill(false),
+      awayFullUsed: Array(t.awayFullUsed?.length ?? 4).fill(false),
+      homeThirtyUsed: Array(t.homeThirtyUsed?.length ?? 2).fill(false),
+      awayThirtyUsed: Array(t.awayThirtyUsed?.length ?? 2).fill(false)
+    }));
+  };
 
   const openTimeoutRulesModal = () => {
     setTimeoutRulesDraft({
@@ -1843,16 +1979,18 @@ export default function App() {
           <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
             <button
               onClick={() => setRosterTab('home')}
+              style={rosterTab === 'home' ? { backgroundColor: getTeamColors('home').primary } : undefined}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
-                rosterTab === 'home' ? 'bg-[#043371] text-white' : 'text-slate-400 hover:text-white'
+                rosterTab === 'home' ? 'text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
               {activeGame.homeTeam.shortName}
             </button>
             <button
               onClick={() => setRosterTab('away')}
+              style={rosterTab === 'away' ? { backgroundColor: getTeamColors('away').primary } : undefined}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
-                rosterTab === 'away' ? 'bg-[#CC4E00] text-white' : 'text-slate-400 hover:text-white'
+                rosterTab === 'away' ? 'text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
               {activeGame.awayTeam.shortName}
@@ -2608,6 +2746,14 @@ export default function App() {
             {paViewTab === 'rosters' && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
+                  onClick={openColorsModal}
+                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-sky-300 border border-sky-500/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  title="Customize Home & Visitor team colors"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>Colors</span>
+                </button>
+                <button
                   onClick={openTimeoutRulesModal}
                   className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
                   title="Configure Full / 30s timeout counts and media presets"
@@ -2756,13 +2902,22 @@ export default function App() {
 
                 <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm leading-relaxed text-slate-100">
                   <div>
-                    <div className="text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                    <div
+                      className="text-[11px] font-black uppercase tracking-wider mb-1.5"
+                      style={{ color: getTeamColors('away').accent }}
+                    >
                       Visitor: {activeGame.awayTeam.name}
                     </div>
                     {generatedLineupData.awayLines.length > 0 ? (
                       <ul className="space-y-1.5">
                         {generatedLineupData.awayLines.map((line, i) => (
-                          <li key={i} className="pl-3 border-l-2 border-slate-600">{line}</li>
+                          <li
+                            key={i}
+                            className="pl-3 border-l-2"
+                            style={{ borderLeftColor: getTeamColors('away').primary }}
+                          >
+                            {line}
+                          </li>
                         ))}
                       </ul>
                     ) : (
@@ -2773,13 +2928,22 @@ export default function App() {
                     )}
                   </div>
                   <div>
-                    <div className="text-[11px] font-black uppercase tracking-wider text-orange-400 mb-1.5">
+                    <div
+                      className="text-[11px] font-black uppercase tracking-wider mb-1.5"
+                      style={{ color: getTeamColors('home').accent }}
+                    >
                       Home: {activeGame.homeTeam.name}
                     </div>
                     {generatedLineupData.homeLines.length > 0 ? (
                       <ul className="space-y-1.5 font-semibold text-white">
                         {generatedLineupData.homeLines.map((line, i) => (
-                          <li key={i} className="pl-3 border-l-2 border-[#CC4E00]">{line}</li>
+                          <li
+                            key={i}
+                            className="pl-3 border-l-2"
+                            style={{ borderLeftColor: getTeamColors('home').accent }}
+                          >
+                            {line}
+                          </li>
                         ))}
                       </ul>
                     ) : (
@@ -2869,38 +3033,51 @@ export default function App() {
                 const fullUsed = isHome ? tracker.homeFullUsed : tracker.awayFullUsed;
                 const thirtyUsed = isHome ? tracker.homeThirtyUsed : tracker.awayThirtyUsed;
                 const startersCount = team.roster.filter((p) => p.starter).length;
+                const teamColors = getTeamColors(side);
 
                 return (
                   <section
                     key={side}
-                    className={`bg-slate-900 border rounded-2xl shadow-2xl overflow-hidden ${
-                      isHome ? 'border-blue-500/40' : 'border-slate-700'
-                    }`}
+                    className="bg-slate-900 border rounded-2xl shadow-2xl overflow-hidden"
+                    style={{ borderColor: `${teamColors.primary}99` }}
                   >
                     {/* Team Header + Timeout Tracker & Team Fouls */}
                     <div
-                      className={`px-4 py-3 border-b border-white/10 space-y-3 ${
-                        isHome ? 'bg-[#043371]' : 'bg-slate-800'
-                      }`}
+                      className="px-4 py-3 border-b border-white/10 space-y-3"
+                      style={{ backgroundColor: teamColors.primary }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-[10px] font-black uppercase tracking-widest text-blue-200">
+                          <div className="text-[10px] font-black uppercase tracking-widest text-white/80 flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-white/50 inline-block"
+                              style={{ backgroundColor: teamColors.accent }}
+                            />
                             {isHome ? 'HOME TEAM' : 'VISITOR TEAM'}
                           </div>
                           <h2 className="text-base md:text-lg font-black text-white">
                             {team.name}
                           </h2>
                         </div>
-                        <button
-                          onClick={() => {
-                            setImportSide(side);
-                            setIsImportModalOpen(true);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#CC4E00] hover:bg-[#e05800] text-white text-[11px] font-black flex items-center gap-1 cursor-pointer"
-                        >
-                          <Upload className="w-3 h-3" /> Import
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={openColorsModal}
+                            className="p-1.5 rounded-lg bg-black/25 hover:bg-black/40 text-white/90 border border-white/15 cursor-pointer"
+                            title="Customize team colors"
+                          >
+                            <Palette className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setImportSide(side);
+                              setIsImportModalOpen(true);
+                            }}
+                            style={{ backgroundColor: teamColors.accent }}
+                            className="px-2.5 py-1.5 rounded-lg hover:brightness-110 text-white text-[11px] font-black flex items-center gap-1 cursor-pointer shadow"
+                          >
+                            <Upload className="w-3 h-3" /> Import
+                          </button>
+                        </div>
                       </div>
 
                       {/* Timeout Tracker + Period Fouls Strip */}
@@ -3024,9 +3201,14 @@ export default function App() {
                                 : isFoulTrouble
                                 ? 'bg-amber-950/30 border-amber-500/40'
                                 : player.starter
-                                ? 'bg-slate-950 border-blue-500/35'
+                                ? 'bg-slate-950'
                                 : 'bg-slate-950/70 border-slate-800/90'
                             }`}
+                            style={
+                              !isFouledOut && !isFoulTrouble && player.starter
+                                ? { borderColor: `${teamColors.accent}88` }
+                                : undefined
+                            }
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <button
@@ -3097,7 +3279,8 @@ export default function App() {
                                     <button
                                       onClick={() => adjustPlayerFoul(side, player.id, 1)}
                                       disabled={player.fouls >= 5}
-                                      className="px-2 h-7 rounded bg-[#043371] hover:bg-blue-700 text-white text-[10px] font-black disabled:opacity-30 cursor-pointer"
+                                      style={{ backgroundColor: teamColors.primary }}
+                                      className="px-2 h-7 rounded hover:brightness-125 text-white text-[10px] font-black disabled:opacity-30 cursor-pointer"
                                     >
                                       +F
                                     </button>
@@ -4058,6 +4241,171 @@ export default function App() {
       {/* ===================================================================== */}
       {/* MODAL 4: FULL ROSTER PASTE IMPORT (##, NAME, POS, HT, CLASS, TOWN)    */}
       {/* ===================================================================== */}
+      {isImportModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-orange-400" />
+                  Paste Import Roster
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Paste tab-, pipe- (<code className="text-slate-300">|</code>), or comma-separated rows:{' '}
+                  <code className="text-amber-300">## | Name | Pos | Ht | Cl | Hometown | Pronunciation</code>
+                </p>
+              </div>
+              <button
+                onClick={() => setIsImportModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button
+                  onClick={() => setImportSide('home')}
+                  style={importSide === 'home' ? { backgroundColor: getTeamColors('home').primary } : undefined}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                    importSide === 'home' ? 'text-white shadow' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: getTeamColors('home').accent }}
+                  />
+                  Home: {activeGame.homeTeam.shortName}
+                </button>
+                <button
+                  onClick={() => setImportSide('away')}
+                  style={importSide === 'away' ? { backgroundColor: getTeamColors('away').primary } : undefined}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                    importSide === 'away' ? 'text-white shadow' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: getTeamColors('away').accent }}
+                  />
+                  Visitor: {activeGame.awayTeam.shortName}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  onClick={() =>
+                    setImportRawText(
+                      importSide === 'home' ? SAMPLE_HOME_ROSTER_PASTE : SAMPLE_VISITOR_ROSTER_PASTE
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold cursor-pointer"
+                >
+                  Load Sample ({importSide === 'home' ? 'Home' : 'Visitor'})
+                </button>
+                {importRawText && (
+                  <button
+                    onClick={() => setImportRawText('')}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-slate-300 hover:text-rose-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <textarea
+              value={importRawText}
+              onChange={(e) => setImportRawText(e.target.value)}
+              rows={6}
+              placeholder={`##	Name	Pos	Ht	Cl	Hometown	Pronunciation
+2	Caleb Davis	G	6-1	Sr.	Baltimore, Md.	KAY-leb DAY-vis`}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-orange-500 resize-y"
+            />
+
+            {/* Live Parsed Preview */}
+            <div className="flex-1 min-h-0 flex flex-col bg-slate-950/90 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-[11px]">
+                <span className="font-black uppercase tracking-wider text-slate-400">
+                  Live Parsed Preview
+                </span>
+                <span
+                  className={`font-bold ${
+                    parsedImportPreview.length > 0 ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                >
+                  {parsedImportPreview.length}{' '}
+                  {parsedImportPreview.length === 1 ? 'player' : 'players'} ready
+                </span>
+              </div>
+
+              {parsedImportPreview.length > 0 ? (
+                <div className="overflow-auto max-h-48">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="sticky top-0 bg-slate-900 text-slate-400 uppercase text-[10px]">
+                      <tr>
+                        <th className="px-2.5 py-1.5 font-black">#</th>
+                        <th className="px-2.5 py-1.5 font-black">Name</th>
+                        <th className="px-2.5 py-1.5 font-black">Pos</th>
+                        <th className="px-2.5 py-1.5 font-black">Ht</th>
+                        <th className="px-2.5 py-1.5 font-black">Cl</th>
+                        <th className="px-2.5 py-1.5 font-black">Hometown</th>
+                        <th className="px-2.5 py-1.5 font-black">Pronunciation</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80 text-slate-200">
+                      {parsedImportPreview.map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-900/60">
+                          <td className="px-2.5 py-1.5 font-mono font-black text-white">#{p.num}</td>
+                          <td className="px-2.5 py-1.5 font-bold">{p.name}</td>
+                          <td className="px-2.5 py-1.5 text-slate-300">{p.pos}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-slate-300">{p.height}</td>
+                          <td className="px-2.5 py-1.5 text-slate-300">{p.classYear}</td>
+                          <td className="px-2.5 py-1.5 text-slate-400">{p.hometown}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-amber-300/90">{p.pronunciation}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Paste rows from Excel, Google Sheets, or SIDEARM above to preview before importing.
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              <span className="text-[11px] text-amber-300/90">
+                Replaces the current{' '}
+                <strong>
+                  {importSide === 'home' ? activeGame.homeTeam.name : activeGame.awayTeam.name}
+                </strong>{' '}
+                roster and syncs to cloud.
+              </span>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsImportModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={applyImportedRoster}
+                  disabled={parsedImportPreview.length === 0}
+                  className="px-4 py-2 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] disabled:opacity-40 text-xs font-black text-white shadow cursor-pointer flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Apply {parsedImportPreview.length > 0 ? `${parsedImportPreview.length} Players` : 'Roster'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
       {/* MODAL 5: COACHES & OFFICIALS (AUTO-BUILT STARTING LINEUPS)            */}
       {/* ===================================================================== */}
       {isStaffModalOpen && (
@@ -4215,6 +4563,15 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              {(() => {
+                const activePreset = TIMEOUT_PRESETS.find((p) => p.name === timeoutRulesDraft.presetName);
+                return activePreset?.note ? (
+                  <div className="mt-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300 leading-snug">
+                    <span className="font-black text-emerald-400">Rule Note: </span>
+                    {activePreset.note}
+                  </div>
+                ) : null;
+              })()}
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -4268,19 +4625,213 @@ export default function App() {
               <span>Reset all timeout pips to unused when applying</span>
             </label>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
               <button
-                onClick={() => setIsTimeoutRulesOpen(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                onClick={resetAllTimeoutPips}
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                title="Reset both teams' timeout pips to unused immediately"
               >
-                Cancel
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset All Pips
               </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsTimeoutRulesOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={applyTimeoutRules}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow cursor-pointer"
+                >
+                  Apply Timeout Rules
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 7: TEAM COLORS CUSTOMIZATION                                    */}
+      {/* ===================================================================== */}
+      {isColorsModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-sky-400" />
+                  Customize Team Colors
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Sets header backgrounds, borders, Import buttons, and lineup accents across synced tablets.
+                </p>
+              </div>
               <button
-                onClick={applyTimeoutRules}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow cursor-pointer"
+                onClick={() => setIsColorsModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
               >
-                Apply Timeout Rules
+                <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {[
+                {
+                  key: 'home',
+                  label: 'Home Team',
+                  name: activeGame.homeTeam.name,
+                  shortName: activeGame.homeTeam.shortName,
+                  primaryField: 'homePrimary',
+                  accentField: 'homeAccent'
+                },
+                {
+                  key: 'away',
+                  label: 'Visitor Team',
+                  name: activeGame.awayTeam.name,
+                  shortName: activeGame.awayTeam.shortName,
+                  primaryField: 'awayPrimary',
+                  accentField: 'awayAccent'
+                }
+              ].map((cfg) => (
+                <div key={cfg.key} className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden">
+                  {/* Live Header Preview */}
+                  <div
+                    className="px-3.5 py-2.5 flex items-center justify-between border-b border-white/10"
+                    style={{ backgroundColor: colorsDraft[cfg.primaryField] }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[9px] font-black uppercase tracking-widest text-white/80 flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full border border-white/50"
+                          style={{ backgroundColor: colorsDraft[cfg.accentField] }}
+                        />
+                        {cfg.label}
+                      </div>
+                      <div className="text-sm font-black text-white truncate">{cfg.name}</div>
+                    </div>
+                    <span
+                      className="px-2 py-1 rounded text-[10px] font-black text-white shadow shrink-0"
+                      style={{ backgroundColor: colorsDraft[cfg.accentField] }}
+                    >
+                      {cfg.shortName}
+                    </span>
+                  </div>
+
+                  <div className="p-3.5 space-y-3 text-xs">
+                    <div>
+                      <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                        Primary Color (Header / Border)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={
+                            /^#[0-9A-Fa-f]{6}$/.test(colorsDraft[cfg.primaryField])
+                              ? colorsDraft[cfg.primaryField]
+                              : '#043371'
+                          }
+                          onChange={(e) =>
+                            setColorsDraft({ ...colorsDraft, [cfg.primaryField]: e.target.value })
+                          }
+                          className="w-10 h-8 rounded cursor-pointer bg-transparent border border-slate-700"
+                        />
+                        <input
+                          value={colorsDraft[cfg.primaryField]}
+                          onChange={(e) =>
+                            setColorsDraft({ ...colorsDraft, [cfg.primaryField]: e.target.value })
+                          }
+                          placeholder="#043371"
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                        Accent Color (Buttons / Lineups)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={
+                            /^#[0-9A-Fa-f]{6}$/.test(colorsDraft[cfg.accentField])
+                              ? colorsDraft[cfg.accentField]
+                              : '#CC4E00'
+                          }
+                          onChange={(e) =>
+                            setColorsDraft({ ...colorsDraft, [cfg.accentField]: e.target.value })
+                          }
+                          className="w-10 h-8 rounded cursor-pointer bg-transparent border border-slate-700"
+                        />
+                        <input
+                          value={colorsDraft[cfg.accentField]}
+                          onChange={(e) =>
+                            setColorsDraft({ ...colorsDraft, [cfg.accentField]: e.target.value })
+                          }
+                          placeholder="#CC4E00"
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] font-black uppercase text-slate-500 mb-1.5">
+                        Quick Swatches (sets Primary)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {TEAM_COLOR_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.hex}
+                            onClick={() =>
+                              setColorsDraft({ ...colorsDraft, [cfg.primaryField]: sw.hex })
+                            }
+                            style={{ backgroundColor: sw.hex }}
+                            className={`w-5 h-5 rounded-full border transition cursor-pointer ${
+                              colorsDraft[cfg.primaryField]?.toLowerCase() === sw.hex.toLowerCase()
+                                ? 'border-white scale-110 ring-2 ring-white/40'
+                                : 'border-white/25 hover:scale-110'
+                            }`}
+                            title={sw.label}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() =>
+                  setColorsDraft({
+                    homePrimary: '#043371',
+                    homeAccent: '#CC4E00',
+                    awayPrimary: '#334155',
+                    awayAccent: '#94A3B8'
+                  })
+                }
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Reset Defaults
+              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsColorsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={saveTeamColors}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-black text-white shadow cursor-pointer"
+                >
+                  Save Team Colors
+                </button>
+              </div>
             </div>
           </div>
         </div>
