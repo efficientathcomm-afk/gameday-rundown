@@ -1681,8 +1681,18 @@ export default function App() {
       const parts = [ht, cl, pos, town ? `from ${town}` : ''].filter(Boolean).join(' ');
       return `A ${parts}... #${p.num}, ${p.name}${pron}!`;
     };
-    const awayLines = sortStarters(activeGame.awayTeam.roster).map(formatLine);
-    const homeLines = sortStarters(activeGame.homeTeam.roster).map(formatLine);
+    const awayEntries = sortStarters(activeGame.awayTeam.roster).map((player, index) => ({
+      player,
+      index,
+      line: formatLine(player)
+    }));
+    const homeEntries = sortStarters(activeGame.homeTeam.roster).map((player, index) => ({
+      player,
+      index,
+      line: formatLine(player)
+    }));
+    const awayLines = awayEntries.map((e) => e.line);
+    const homeLines = homeEntries.map((e) => e.line);
 
     const awayCoachLine =
       lineupShowCoaches && activeGame.awayTeam.headCoach
@@ -1725,7 +1735,7 @@ export default function App() {
       ...(homeCoachLine ? [homeCoachLine] : []),
       ...(officialsLine ? [officialsLine] : [])
     ].join('\n\n');
-    return { awayLines, homeLines, awayCoachLine, homeCoachLine, officialsLine, fullScript };
+    return { awayEntries, homeEntries, awayLines, homeLines, awayCoachLine, homeCoachLine, officialsLine, fullScript };
   }, [
     activeGame.awayTeam,
     activeGame.homeTeam,
@@ -3078,50 +3088,195 @@ export default function App() {
   };
 
   const pushGeneratedLineupToCue = () => {
+    const primaryZone = boardZones[0] || 'Main Board';
+    const stamp = Date.now();
+    const awayName = activeGame.awayTeam.name || 'Visitors';
+    const awayShort = activeGame.awayTeam.shortName || 'VIS';
+    const homeName = activeGame.homeTeam.name || 'Home';
+    const homeShort = activeGame.homeTeam.shortName || 'HOME';
+
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
-        const targetIdx = g.cues.findIndex(
-          (c) =>
-            c.title.toLowerCase().includes('lineup') ||
-            c.title.toLowerCase().includes('anthem')
-        );
-        if (targetIdx >= 0) {
-          const updatedCues = [...g.cues];
-          updatedCues[targetIdx] = {
-            ...updatedCues[targetIdx],
-            paScript: generatedLineupData.fullScript
-          };
-          const updated = { ...g, cues: updatedCues };
-          syncGameDoc(updated);
-          return updated;
+
+        const isReplaceableLineupCue = (c) =>
+          Boolean(c.lineupGroup) ||
+          (c.title || '').toLowerCase().includes('lineup');
+
+        // Anchor trigger inherits from an existing lineup cue if offset-based, else '-03:00'
+        const existingFirst = g.cues.find(isReplaceableLineupCue);
+        const existingOffset = existingFirst ? parseTipOffsetSeconds(existingFirst.trigger) : null;
+        const anchorTrigger = existingOffset !== null ? formatTipOffsetLabel(existingOffset) : '-03:00';
+
+        // Build individual cue lines for starters, coaches, and officials
+        const generatedCues = [];
+
+        generatedLineupData.awayEntries.forEach(({ player: p, index }, arrIdx) => {
+          const isFirst = arrIdx === 0;
+          const total = generatedLineupData.awayEntries.length;
+          const posSuffix = p.pos ? ` (${p.pos})` : '';
+          generatedCues.push({
+            id: `cue-lu-vis-${index + 1}-${stamp}`,
+            phase: 'pregame',
+            lineupGroup: 'visitor',
+            trigger: anchorTrigger,
+            title: `Visitor Starter ${index + 1}/${total} — #${p.num} ${p.name}`,
+            status: 'queued',
+            broadcastRead: true,
+            promoReady: false,
+            paScript: isFirst
+              ? `First, for the visiting ${awayName}:\n\n${generatedLineupData.awayLines[arrIdx]}`
+              : generatedLineupData.awayLines[arrIdx],
+            boardRoutes: [
+              {
+                id: `br-lu-vis-${index + 1}-${stamp}`,
+                slate: `GFX: ${awayShort} #${p.num} ${p.name}${posSuffix}`,
+                zone: primaryZone
+              }
+            ],
+            audio: isFirst ? 'Visitor Intro Bed' : '',
+            lighting: isFirst ? 'Intros Blackout + Spot' : '',
+            broadcast: `${awayShort} Starter LT: #${p.num} ${p.name}`,
+            promoNotes: '',
+            bandCue: ''
+          });
+        });
+
+        if (generatedLineupData.awayCoachLine) {
+          const coachName = activeGame.awayTeam.headCoach || 'Head Coach';
+          generatedCues.push({
+            id: `cue-lu-vis-coach-${stamp}`,
+            phase: 'pregame',
+            lineupGroup: 'visitor',
+            trigger: anchorTrigger,
+            title: `Visitor Head Coach — ${coachName}`,
+            status: 'queued',
+            broadcastRead: true,
+            promoReady: false,
+            paScript: generatedLineupData.awayCoachLine,
+            boardRoutes: [
+              {
+                id: `br-lu-vis-coach-${stamp}`,
+                slate: `GFX: ${awayShort} Head Coach — ${coachName}`,
+                zone: primaryZone
+              }
+            ],
+            audio: '',
+            lighting: '',
+            broadcast: `${awayShort} Coach LT: ${coachName}`,
+            promoNotes: '',
+            bandCue: ''
+          });
         }
-        const updatedNew = {
-          ...g,
-          cues: [
-            {
-              id: `cue-lineup-${Date.now()}`,
-              phase: 'pregame',
-              trigger: '-03:30 Pregame',
-              title: 'National Anthem & Starting Lineups',
-              status: 'queued',
-              broadcastRead: true,
-              promoReady: true,
-              paScript: generatedLineupData.fullScript,
-              boardRoutes: [
-                { id: `br-${Date.now()}`, slate: 'Starter Headshot Cards', zone: boardZones[0] || 'Main Board' }
-              ],
-              audio: 'Anthem -> Intro Beat',
-              lighting: 'Intros Blackout + Spot',
-              broadcast: 'Starter Lower-Third Cards',
-              promoNotes: '',
-              bandCue: 'Fight Song after final starter'
-            },
-            ...g.cues
-          ]
-        };
-        syncGameDoc(updatedNew);
-        return updatedNew;
+
+        generatedLineupData.homeEntries.forEach(({ player: p, index }, arrIdx) => {
+          const isFirst = arrIdx === 0;
+          const total = generatedLineupData.homeEntries.length;
+          const isLast = arrIdx === total - 1;
+          const posSuffix = p.pos ? ` (${p.pos})` : '';
+          generatedCues.push({
+            id: `cue-lu-home-${index + 1}-${stamp}`,
+            phase: 'pregame',
+            lineupGroup: 'home',
+            trigger: anchorTrigger,
+            title: `Home Starter ${index + 1}/${total} — #${p.num} ${p.name}`,
+            status: 'queued',
+            broadcastRead: true,
+            promoReady: false,
+            paScript: isFirst
+              ? `And now, the starting lineup for YOUR ${homeName}:\n\n${generatedLineupData.homeLines[arrIdx]}`
+              : generatedLineupData.homeLines[arrIdx],
+            boardRoutes: [
+              {
+                id: `br-lu-home-${index + 1}-${stamp}`,
+                slate: `GFX: ${homeShort} #${p.num} ${p.name}${posSuffix}`,
+                zone: primaryZone
+              }
+            ],
+            audio: isFirst ? 'Home Intro Beat' : '',
+            lighting: isFirst ? 'Intros Spot + Pulse' : '',
+            broadcast: `${homeShort} Starter LT: #${p.num} ${p.name}`,
+            promoNotes: '',
+            bandCue: isLast ? 'Fight Song after final starter' : ''
+          });
+        });
+
+        if (generatedLineupData.homeCoachLine) {
+          const coachName = activeGame.homeTeam.headCoach || 'Head Coach';
+          generatedCues.push({
+            id: `cue-lu-home-coach-${stamp}`,
+            phase: 'pregame',
+            lineupGroup: 'home',
+            trigger: anchorTrigger,
+            title: `Home Head Coach — ${coachName}`,
+            status: 'queued',
+            broadcastRead: true,
+            promoReady: false,
+            paScript: generatedLineupData.homeCoachLine,
+            boardRoutes: [
+              {
+                id: `br-lu-home-coach-${stamp}`,
+                slate: `GFX: ${homeShort} Head Coach — ${coachName}`,
+                zone: primaryZone
+              }
+            ],
+            audio: '',
+            lighting: '',
+            broadcast: `${homeShort} Coach LT: ${coachName}`,
+            promoNotes: '',
+            bandCue: ''
+          });
+        }
+
+        if (generatedLineupData.officialsLine) {
+          generatedCues.push({
+            id: `cue-lu-officials-${stamp}`,
+            phase: 'pregame',
+            lineupGroup: 'officials',
+            trigger: anchorTrigger,
+            title: 'Officials',
+            status: 'queued',
+            broadcastRead: true,
+            promoReady: false,
+            paScript: generatedLineupData.officialsLine,
+            boardRoutes: [
+              {
+                id: `br-lu-officials-${stamp}`,
+                slate: 'GFX: Officials Crew',
+                zone: primaryZone
+              }
+            ],
+            audio: '',
+            lighting: '',
+            broadcast: 'Officials Lower-Third',
+            promoNotes: '',
+            bandCue: ''
+          });
+        }
+
+        if (generatedCues.length === 0) return g;
+
+        // Replace previous lineupGroup cues (or legacy combined 'lineup' cue) in place
+        const firstReplaceIdx = g.cues.findIndex(isReplaceableLineupCue);
+        const remaining = g.cues.filter((c) => !isReplaceableLineupCue(c));
+        let insertIdx = firstReplaceIdx;
+        if (insertIdx < 0) {
+          const anthemIdx = remaining.findIndex((c) =>
+            (c.title || '').toLowerCase().includes('anthem')
+          );
+          insertIdx = anthemIdx >= 0 ? anthemIdx + 1 : 0;
+        } else {
+          insertIdx = Math.min(firstReplaceIdx, remaining.length);
+        }
+
+        const updatedCues = [
+          ...remaining.slice(0, insertIdx),
+          ...generatedCues,
+          ...remaining.slice(insertIdx)
+        ];
+        const updated = { ...g, cues: updatedCues };
+        syncGameDoc(updated);
+        return updated;
       })
     );
     setLineupSyncBanner(true);
@@ -4339,7 +4494,7 @@ export default function App() {
                       onClick={pushGeneratedLineupToCue}
                       className="px-3 py-1 rounded-lg bg-[#043371] hover:bg-blue-700 text-white text-[11px] font-black shadow cursor-pointer"
                     >
-                      {lineupSyncBanner ? '✓ Pushed!' : 'Push to Lineup Cue'}
+                      {lineupSyncBanner ? '✓ Pushed Lineup Cues!' : 'Push Individual Lineup Cues'}
                     </button>
                   </div>
                 </div>
@@ -5109,6 +5264,19 @@ export default function App() {
                         <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 border border-amber-500/30">
                           {resolveCueTriggerDisplay(cue, activeGame.tipTime)}
                         </span>
+                        {cue.lineupGroup && (
+                          <span
+                            className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${
+                              cue.lineupGroup === 'home'
+                                ? 'bg-blue-950/80 text-blue-300 border-blue-500/40'
+                                : cue.lineupGroup === 'visitor'
+                                ? 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                                : 'bg-slate-800 text-slate-300 border-slate-600'
+                            }`}
+                          >
+                            {cue.lineupGroup === 'officials' ? 'Officials' : `Lineup: ${cue.lineupGroup}`}
+                          </span>
+                        )}
                         <h3 className="font-extrabold text-sm md:text-base text-white">
                           {cue.title}
                         </h3>
