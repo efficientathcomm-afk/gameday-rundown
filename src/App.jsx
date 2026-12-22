@@ -807,6 +807,7 @@ export default function App() {
 
   // Launchpad / Navigation State
   const [showLaunchpad, setShowLaunchpad] = useState(true);
+  const [showArchivedGames, setShowArchivedGames] = useState(false);
   const [isNewGameModalOpen, setIsNewGameModalOpen] = useState(false);
   const [newGameForm, setNewGameForm] = useState({
     venue: 'Bream Gymnasium',
@@ -1091,7 +1092,7 @@ export default function App() {
   }, [activeGame.tipTime, tipTimeDraft]);
 
   const sameVenueOtherGames = useMemo(
-    () => games.filter((g) => g.venue === activeGame.venue && g.id !== activeGame.id),
+    () => games.filter((g) => !g.archived && g.venue === activeGame.venue && g.id !== activeGame.id),
     [games, activeGame.venue, activeGame.id]
   );
 
@@ -2316,6 +2317,64 @@ export default function App() {
     pushLiveState({ alertLog: [] });
   };
 
+  const duplicateGame = (sourceGame) => {
+    const ts = Date.now();
+    const copyId = `game-${ts}`;
+    const clonedCues = (sourceGame.cues || []).map((c, idx) => ({
+      ...c,
+      id: `cue-${ts}-${idx}`,
+      status: 'queued',
+      promoReady: false,
+      boardRoutes: (c.boardRoutes || []).map((r, rIdx) => ({
+        ...r,
+        id: `br-${ts}-${idx}-${rIdx}`
+      }))
+    }));
+    const resetRoster = (roster = [], prefix) =>
+      roster.map((p, idx) => ({
+        ...p,
+        id: `${prefix}-${ts}-${idx}`,
+        fouls: 0
+      }));
+    const duplicated = {
+      ...sourceGame,
+      id: copyId,
+      title: `${sourceGame.title} (Copy)`,
+      shortTitle: `${sourceGame.shortTitle || sourceGame.title} (Copy)`,
+      archived: false,
+      cues: clonedCues,
+      homeTeam: {
+        ...sourceGame.homeTeam,
+        roster: resetRoster(sourceGame.homeTeam?.roster, 'h')
+      },
+      awayTeam: {
+        ...sourceGame.awayTeam,
+        roster: resetRoster(sourceGame.awayTeam?.roster, 'a')
+      }
+    };
+    setGames((prev) => [duplicated, ...prev]);
+    syncGameDoc(duplicated);
+    setActiveGameId(copyId);
+  };
+
+  const toggleArchiveGame = (gameId) => {
+    const target = games.find((g) => g.id === gameId);
+    if (!target) return;
+    const nextArchived = !target.archived;
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== gameId) return g;
+        const updated = { ...g, archived: nextArchived };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    if (nextArchived && activeGameId === gameId) {
+      const nextActive = games.find((g) => g.id !== gameId && !g.archived);
+      if (nextActive) setActiveGameId(nextActive.id);
+    }
+  };
+
   // Create New Game from Launchpad Wizard
   const handleCreateNewGame = () => {
     if (!newGameForm.awayName.trim()) return;
@@ -2701,29 +2760,80 @@ export default function App() {
 
           {/* Step 1: Select Game */}
           <div className="space-y-2.5">
-            <div className="text-[11px] font-black uppercase tracking-widest text-slate-400">
-              1. Select Game
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-black uppercase tracking-widest text-slate-400">
+                1. Select Game
+              </div>
+              {games.some((g) => g.archived) && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedGames((prev) => !prev)}
+                  className="text-[10px] font-black uppercase px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                >
+                  {showArchivedGames
+                    ? 'Hide Archived'
+                    : `Show Archived (${games.filter((g) => g.archived).length})`}
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {games.map((g) => (
-                <button
-                  key={g.id}
-                  onClick={() => setActiveGameId(g.id)}
-                  className={`text-left p-4 rounded-2xl border transition cursor-pointer ${
-                    activeGameId === g.id
-                      ? 'bg-[#043371] border-[#CC4E00] ring-2 ring-[#CC4E00]/40 shadow-xl'
-                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="text-[10px] font-black uppercase tracking-wider text-orange-300">
-                    {g.venue} • {g.sport}
+              {games
+                .filter((g) => showArchivedGames || !g.archived)
+                .map((g) => (
+                  <div
+                    key={g.id}
+                    onClick={() => setActiveGameId(g.id)}
+                    className={`text-left p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between gap-3 ${
+                      g.archived
+                        ? 'bg-slate-900/50 border-slate-800 opacity-75 hover:opacity-100'
+                        : activeGameId === g.id
+                        ? 'bg-[#043371] border-[#CC4E00] ring-2 ring-[#CC4E00]/40 shadow-xl'
+                        : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-orange-300 truncate">
+                          {g.venue} • {g.sport}
+                        </div>
+                        {g.archived && (
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
+                            Archived
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-black text-white mt-1">{g.title}</div>
+                      <div className="text-[11px] text-blue-200 mt-1.5">
+                        Tip {g.tipTime} • {g.format === 'quarters' ? 'Quarters' : 'Halves'} • {g.cues?.length || 0} cues
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          duplicateGame(g);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-900 text-sky-300 border border-white/10 text-[10px] font-bold cursor-pointer"
+                        title="Clone cues, rosters, and colors into a fresh game"
+                      >
+                        Duplicate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleArchiveGame(g.id);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-900 text-slate-300 hover:text-amber-300 border border-white/10 text-[10px] font-bold cursor-pointer"
+                        title={g.archived ? 'Restore game to active list' : 'Archive game (keeps data safely saved)'}
+                      >
+                        {g.archived ? 'Restore' : 'Archive'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="text-sm font-black text-white mt-1">{g.title}</div>
-                  <div className="text-[11px] text-blue-200 mt-1.5">
-                    Tip {g.tipTime} • {g.format === 'quarters' ? 'Quarters' : 'Halves'} • {g.cues?.length || 0} cues
-                  </div>
-                </button>
-              ))}
+                ))}
             </div>
             {sameVenueOtherGames.length > 0 && (
               <div className="bg-slate-900/90 border border-amber-500/35 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
