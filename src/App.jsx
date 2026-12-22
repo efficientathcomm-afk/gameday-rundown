@@ -843,6 +843,29 @@ export default function App() {
   const [lineupReadTab, setLineupReadTab] = useState('both'); // 'both' | 'away' | 'home'
   const [lineupSyncBanner, setLineupSyncBanner] = useState(false);
 
+  // Coaches & Officials Editor Modal State
+  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
+  const [staffDraft, setStaffDraft] = useState({
+    homeHeadCoach: '',
+    homeAssistants: '',
+    awayHeadCoach: '',
+    awayAssistants: '',
+    referee: '',
+    umpire1: '',
+    umpire2: ''
+  });
+
+  // Configurable Timeout Rules Modal State
+  const [isTimeoutRulesOpen, setIsTimeoutRulesOpen] = useState(false);
+  const [timeoutRulesDraft, setTimeoutRulesDraft] = useState({
+    presetName: "NCAA Men's (Non-Media)",
+    fullCount: 3,
+    thirtyCount: 2,
+    fullLabel: 'F',
+    thirtyLabel: '30',
+    applyReset: true
+  });
+
   // Dead-Ball Substitution Queue & Handoff State
   const [subQueue, setSubQueue] = useState([
     {
@@ -1099,15 +1122,122 @@ export default function App() {
     };
     const awayLines = sortStarters(activeGame.awayTeam.roster).map(formatLine);
     const homeLines = sortStarters(activeGame.homeTeam.roster).map(formatLine);
+
+    const awayCoachLine = activeGame.awayTeam.headCoach
+      ? `The ${activeGame.awayTeam.name} are led by Head Coach ${activeGame.awayTeam.headCoach}${
+          activeGame.awayTeam.assistants ? `, assisted by ${activeGame.awayTeam.assistants}.` : '.'
+        }`
+      : '';
+    const homeCoachLine = activeGame.homeTeam.headCoach
+      ? `The ${activeGame.homeTeam.name} are led by Head Coach ${activeGame.homeTeam.headCoach}${
+          activeGame.homeTeam.assistants ? `, assisted by ${activeGame.homeTeam.assistants}.` : '.'
+        }`
+      : '';
+    const off = activeGame.officials || {};
+    const officialParts = [
+      off.referee ? `Referee ${off.referee}` : '',
+      off.umpire1 ? `Umpire ${off.umpire1}` : '',
+      off.umpire2 ? `and Umpire ${off.umpire2}` : ''
+    ].filter(Boolean);
+    const officialsLine = officialParts.length
+      ? `Tonight's officials are ${officialParts.join(', ')}.`
+      : '';
+
     const fullScript = [
       `First, for the visiting ${activeGame.awayTeam.name}:`,
       ...awayLines,
+      ...(awayCoachLine ? [awayCoachLine] : []),
       '',
       `And now, the starting lineup for YOUR ${activeGame.homeTeam.name}:`,
-      ...homeLines
+      ...homeLines,
+      ...(homeCoachLine ? [homeCoachLine] : []),
+      ...(officialsLine ? ['', officialsLine] : [])
     ].join('\n');
-    return { awayLines, homeLines, fullScript };
-  }, [activeGame.awayTeam, activeGame.homeTeam, lineupSortMode]);
+    return { awayLines, homeLines, awayCoachLine, homeCoachLine, officialsLine, fullScript };
+  }, [activeGame.awayTeam, activeGame.homeTeam, activeGame.officials, lineupSortMode]);
+
+  const openStaffModal = () => {
+    setStaffDraft({
+      homeHeadCoach: activeGame.homeTeam.headCoach || '',
+      homeAssistants: activeGame.homeTeam.assistants || '',
+      awayHeadCoach: activeGame.awayTeam.headCoach || '',
+      awayAssistants: activeGame.awayTeam.assistants || '',
+      referee: activeGame.officials?.referee || '',
+      umpire1: activeGame.officials?.umpire1 || '',
+      umpire2: activeGame.officials?.umpire2 || ''
+    });
+    setIsStaffModalOpen(true);
+  };
+
+  const saveStaffModal = () => {
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updated = {
+          ...g,
+          homeTeam: {
+            ...g.homeTeam,
+            headCoach: staffDraft.homeHeadCoach.trim(),
+            assistants: staffDraft.homeAssistants.trim()
+          },
+          awayTeam: {
+            ...g.awayTeam,
+            headCoach: staffDraft.awayHeadCoach.trim(),
+            assistants: staffDraft.awayAssistants.trim()
+          },
+          officials: {
+            referee: staffDraft.referee.trim(),
+            umpire1: staffDraft.umpire1.trim(),
+            umpire2: staffDraft.umpire2.trim()
+          }
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+    setIsStaffModalOpen(false);
+  };
+
+  const TIMEOUT_PRESETS = [
+    { name: "NCAA Men's (Non-Media)", fullCount: 3, thirtyCount: 2, fullLabel: 'F', thirtyLabel: '30' },
+    { name: "NCAA Men's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
+    { name: "NCAA Women's (Non-Media)", fullCount: 3, thirtyCount: 1, fullLabel: 'F', thirtyLabel: '30' },
+    { name: "NCAA Women's (Media TOs)", fullCount: 1, thirtyCount: 3, fullLabel: '60', thirtyLabel: '30' },
+    { name: 'High School (NFHS)', fullCount: 3, thirtyCount: 2, fullLabel: 'F', thirtyLabel: '30' }
+  ];
+
+  const openTimeoutRulesModal = () => {
+    setTimeoutRulesDraft({
+      presetName: tracker.timeoutPresetName || "Custom",
+      fullCount: tracker.homeFullUsed?.length ?? 3,
+      thirtyCount: tracker.homeThirtyUsed?.length ?? 2,
+      fullLabel: tracker.fullLabel || 'F',
+      thirtyLabel: tracker.thirtyLabel || '30',
+      applyReset: true
+    });
+    setIsTimeoutRulesOpen(true);
+  };
+
+  const applyTimeoutRules = () => {
+    const fCount = Math.max(0, Math.min(8, Number(timeoutRulesDraft.fullCount) || 0));
+    const tCount = Math.max(0, Math.min(8, Number(timeoutRulesDraft.thirtyCount) || 0));
+    const resizeArr = (arr = [], len) =>
+      timeoutRulesDraft.applyReset
+        ? Array(len).fill(false)
+        : Array.from({ length: len }, (_, i) => Boolean(arr[i]));
+
+    updateTracker((t) => ({
+      ...t,
+      timeoutPresetName: timeoutRulesDraft.presetName,
+      fullLabel: timeoutRulesDraft.fullLabel || 'F',
+      thirtyLabel: timeoutRulesDraft.thirtyLabel || '30',
+      homeFullUsed: resizeArr(t.homeFullUsed, fCount),
+      awayFullUsed: resizeArr(t.awayFullUsed, fCount),
+      homeThirtyUsed: resizeArr(t.homeThirtyUsed, tCount),
+      awayThirtyUsed: resizeArr(t.awayThirtyUsed, tCount)
+    }));
+    setIsTimeoutRulesOpen(false);
+  };
 
   // 1. Firebase Authentication (RULE 3: Auth before any Firestore listener)
   useEffect(() => {
@@ -2478,6 +2608,14 @@ export default function App() {
             {paViewTab === 'rosters' && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
+                  onClick={openTimeoutRulesModal}
+                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  title="Configure Full / 30s timeout counts and media presets"
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  <span>TO Rules</span>
+                </button>
+                <button
                   onClick={advancePeriodAndResetFouls}
                   className="px-3 py-2 rounded-xl bg-[#043371] hover:bg-blue-700 text-white border border-blue-400/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
                   title="Advance Period & apply Men's/Women's foul reset rule"
@@ -2594,6 +2732,12 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
+                      onClick={openStaffModal}
+                      className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer"
+                    >
+                      Coaches &amp; Officials
+                    </button>
+                    <button
                       onClick={() =>
                         setLineupSortMode(lineupSortMode === 'position' ? 'number' : 'position')
                       }
@@ -2624,6 +2768,9 @@ export default function App() {
                     ) : (
                       <p className="text-xs text-slate-500 italic">Select starters on the Rosters & Timeouts tab.</p>
                     )}
+                    {generatedLineupData.awayCoachLine && (
+                      <p className="text-xs text-amber-200/90 mt-2 italic">{generatedLineupData.awayCoachLine}</p>
+                    )}
                   </div>
                   <div>
                     <div className="text-[11px] font-black uppercase tracking-wider text-orange-400 mb-1.5">
@@ -2638,7 +2785,15 @@ export default function App() {
                     ) : (
                       <p className="text-xs text-slate-500 italic">Select starters on the Rosters & Timeouts tab.</p>
                     )}
+                    {generatedLineupData.homeCoachLine && (
+                      <p className="text-xs text-amber-200/90 mt-2 italic">{generatedLineupData.homeCoachLine}</p>
+                    )}
                   </div>
+                  {generatedLineupData.officialsLine && (
+                    <div className="md:col-span-2 pt-2 border-t border-slate-800 text-xs text-sky-200 font-medium">
+                      {generatedLineupData.officialsLine}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2767,7 +2922,7 @@ export default function App() {
                                   }`}
                                   title={used ? 'Timeout Used (tap to restore)' : 'Full Timeout Available'}
                                 >
-                                  F
+                                  {tracker.fullLabel || 'F'}
                                 </button>
                               ))}
                             </div>
@@ -2788,7 +2943,7 @@ export default function App() {
                                   }`}
                                   title={used ? '30s Timeout Used (tap to restore)' : '30s Timeout Available'}
                                 >
-                                  30
+                                  {tracker.thirtyLabel || '30'}
                                 </button>
                               ))}
                             </div>
@@ -3903,141 +4058,228 @@ export default function App() {
       {/* ===================================================================== */}
       {/* MODAL 4: FULL ROSTER PASTE IMPORT (##, NAME, POS, HT, CLASS, TOWN)    */}
       {/* ===================================================================== */}
-      {isImportModalOpen && (
+      {/* MODAL 5: COACHES & OFFICIALS (AUTO-BUILT STARTING LINEUPS)            */}
+      {/* ===================================================================== */}
+      {isStaffModalOpen && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-xl w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Upload className="w-5 h-5 text-[#CC4E00]" />
-                <div>
-                  <h3 className="text-base font-black text-white">
-                    Import Full Roster & Pronunciations
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Paste rows from Excel, Google Sheets, or SIDEARM:{' '}
-                    <span className="font-mono text-amber-300">
-                      ## | Name | Position | Height | Class | Hometown | Pronunciation (Optional)
-                    </span>
-                  </p>
-                </div>
+              <div>
+                <h3 className="text-base font-black text-white">Coaches &amp; Officials</h3>
+                <p className="text-[11px] text-slate-400">
+                  Automatically appended to the Starting Lineups intro read and synced to cloud.
+                </p>
               </div>
               <button
-                onClick={() => setIsImportModalOpen(false)}
+                onClick={() => setIsStaffModalOpen(false)}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Team Selector + Quick Sample Buttons */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-400">Import Into:</span>
-                <button
-                  onClick={() => setImportSide('home')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
-                    importSide === 'home'
-                      ? 'bg-[#043371] text-white ring-1 ring-blue-400'
-                      : 'bg-slate-950 text-slate-400 border border-slate-800'
-                  }`}
-                >
-                  Home ({activeGame.homeTeam.name})
-                </button>
-                <button
-                  onClick={() => setImportSide('away')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
-                    importSide === 'away'
-                      ? 'bg-[#CC4E00] text-white'
-                      : 'bg-slate-950 text-slate-400 border border-slate-800'
-                  }`}
-                >
-                  Visitor ({activeGame.awayTeam.name})
-                </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-orange-300 mb-1">
+                  Home Head Coach ({activeGame.homeTeam.shortName})
+                </label>
+                <input
+                  value={staffDraft.homeHeadCoach}
+                  onChange={(e) => setStaffDraft({ ...staffDraft, homeHeadCoach: e.target.value })}
+                  placeholder="e.g. George Petrie"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
               </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => {
-                    setImportSide('home');
-                    setImportRawText(SAMPLE_HOME_ROSTER_PASTE);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 cursor-pointer"
-                >
-                  Load Sample Home
-                </button>
-                <button
-                  onClick={() => {
-                    setImportSide('away');
-                    setImportRawText(SAMPLE_VISITOR_ROSTER_PASTE);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 cursor-pointer"
-                >
-                  Load Sample Visitor
-                </button>
+              <div>
+                <label className="block font-bold text-slate-400 mb-1">
+                  Home Assistant(s)
+                </label>
+                <input
+                  value={staffDraft.homeAssistants}
+                  onChange={(e) => setStaffDraft({ ...staffDraft, homeAssistants: e.target.value })}
+                  placeholder="e.g. John Smith and Jane Doe"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
               </div>
-            </div>
-
-            <div>
-              <textarea
-                rows={7}
-                value={importRawText}
-                onChange={(e) => setImportRawText(e.target.value)}
-                placeholder={`Paste tab- or comma-separated roster rows here...\nExample:\n2\tCaleb Davis\tG\t6-1\tSr.\tBaltimore, Md.\tKAY-leb DAY-vis`}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 font-mono text-xs text-white"
-              />
-            </div>
-
-            {/* Live Parsed Preview */}
-            {parsedImportPreview.length > 0 && (
-              <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-black uppercase text-emerald-400">
-                    Parsed Preview ({parsedImportPreview.length} Players Ready)
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    Abbreviations auto-expand in Starting Lineups Read
-                  </span>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">
+                  Visitor Head Coach ({activeGame.awayTeam.shortName})
+                </label>
+                <input
+                  value={staffDraft.awayHeadCoach}
+                  onChange={(e) => setStaffDraft({ ...staffDraft, awayHeadCoach: e.target.value })}
+                  placeholder="e.g. Glenn Robinson"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-400 mb-1">
+                  Visitor Assistant(s)
+                </label>
+                <input
+                  value={staffDraft.awayAssistants}
+                  onChange={(e) => setStaffDraft({ ...staffDraft, awayAssistants: e.target.value })}
+                  placeholder="e.g. Alex Johnson"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-800">
+                <div className="text-[10px] font-black uppercase tracking-wider text-sky-400 mb-2">
+                  Game Officials
                 </div>
-                <div className="max-h-44 overflow-y-auto divide-y divide-slate-900 text-xs">
-                  {parsedImportPreview.map((p) => (
-                    <div
-                      key={p.id}
-                      className="py-1.5 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-black bg-slate-800 px-1.5 py-0.5 rounded text-white">
-                          #{p.num}
-                        </span>
-                        <span className="font-bold text-white">{p.name}</span>
-                        {p.pronunciation && (
-                          <span className="font-mono text-[11px] text-amber-300">
-                            [{p.pronunciation}]
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-slate-400">
-                        {p.pos} • {p.height} • {p.classYear} • {p.hometown}
-                      </span>
-                    </div>
-                  ))}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    value={staffDraft.referee}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, referee: e.target.value })}
+                    placeholder="Referee"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                  <input
+                    value={staffDraft.umpire1}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, umpire1: e.target.value })}
+                    placeholder="Umpire 1"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                  <input
+                    value={staffDraft.umpire2}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, umpire2: e.target.value })}
+                    placeholder="Umpire 2"
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
                 </div>
               </div>
-            )}
+            </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
               <button
-                onClick={() => setIsImportModalOpen(false)}
+                onClick={() => setIsStaffModalOpen(false)}
                 className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                onClick={applyImportedRoster}
-                disabled={parsedImportPreview.length === 0}
-                className="px-4 py-2 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] disabled:opacity-40 text-xs font-black text-white shadow cursor-pointer"
+                onClick={saveStaffModal}
+                className="px-4 py-2 rounded-xl bg-[#CC4E00] hover:bg-[#e05800] text-xs font-black text-white shadow cursor-pointer"
               >
-                Replace {importSide === 'home' ? 'Home' : 'Visitor'} Roster (
-                {parsedImportPreview.length})
+                Save to Lineup Read
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 6: CONFIGURABLE TIMEOUT RULES                                   */}
+      {/* ===================================================================== */}
+      {isTimeoutRulesOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white">Configurable Timeout Rules</h3>
+                <p className="text-[11px] text-slate-400">
+                  Pick a preset or customize Full &amp; 30s counts and pip labels.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsTimeoutRulesOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-black uppercase text-slate-400">Quick Presets</div>
+              <div className="flex flex-wrap gap-1.5">
+                {TIMEOUT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    onClick={() =>
+                      setTimeoutRulesDraft({
+                        ...timeoutRulesDraft,
+                        presetName: preset.name,
+                        fullCount: preset.fullCount,
+                        thirtyCount: preset.thirtyCount,
+                        fullLabel: preset.fullLabel,
+                        thirtyLabel: preset.thirtyLabel
+                      })
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      timeoutRulesDraft.presetName === preset.name
+                        ? 'bg-[#043371] text-white border-blue-400'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    {preset.name} ({preset.fullCount}/{preset.thirtyCount})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-emerald-300 mb-1">Full TO Count</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={timeoutRulesDraft.fullCount}
+                  onChange={(e) => setTimeoutRulesDraft({ ...timeoutRulesDraft, presetName: 'Custom', fullCount: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-emerald-300 mb-1">Full Pip Label</label>
+                <input
+                  value={timeoutRulesDraft.fullLabel}
+                  onChange={(e) => setTimeoutRulesDraft({ ...timeoutRulesDraft, fullLabel: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-amber-300 mb-1">30s TO Count</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={timeoutRulesDraft.thirtyCount}
+                  onChange={(e) => setTimeoutRulesDraft({ ...timeoutRulesDraft, presetName: 'Custom', thirtyCount: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-amber-300 mb-1">30s Pip Label</label>
+                <input
+                  value={timeoutRulesDraft.thirtyLabel}
+                  onChange={(e) => setTimeoutRulesDraft({ ...timeoutRulesDraft, thirtyLabel: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={timeoutRulesDraft.applyReset}
+                onChange={(e) => setTimeoutRulesDraft({ ...timeoutRulesDraft, applyReset: e.target.checked })}
+                className="accent-emerald-500"
+              />
+              <span>Reset all timeout pips to unused when applying</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => setIsTimeoutRulesOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={applyTimeoutRules}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow cursor-pointer"
+              >
+                Apply Timeout Rules
               </button>
             </div>
           </div>
