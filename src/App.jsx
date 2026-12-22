@@ -848,6 +848,10 @@ export default function App() {
   const [lineupReadTab, setLineupReadTab] = useState('both'); // 'both' | 'away' | 'home'
   const [lineupSyncBanner, setLineupSyncBanner] = useState(false);
 
+  // One-Tap Live Undo Stacks (scoped per gameId)
+  const [cueUndoStack, setCueUndoStack] = useState([]); // [{ gameId, prevStatuses, label }]
+  const [foulUndoStack, setFoulUndoStack] = useState([]); // [{ gameId, type, side, playerId?, prevPlayerFouls?, prevTeamFouls, label }]
+
   // Coaches & Officials Editor Modal State
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [staffDraft, setStaffDraft] = useState({
@@ -1057,6 +1061,27 @@ export default function App() {
   const adjustPlayerFoul = (side, playerId, delta) => {
     const teamKey = side === 'home' ? 'homeTeam' : 'awayTeam';
     const foulKey = side === 'home' ? 'homePeriodFouls' : 'awayPeriodFouls';
+    const targetPlayer = activeGame[teamKey]?.roster?.find((p) => p.id === playerId);
+    if (!targetPlayer) return;
+
+    const prevPlayerFouls = targetPlayer.fouls || 0;
+    const nextPlayerFouls = Math.max(0, Math.min(5, prevPlayerFouls + delta));
+    if (nextPlayerFouls === prevPlayerFouls) return;
+
+    const prevTeamFouls = tracker[foulKey] || 0;
+    setFoulUndoStack((prev) => [
+      ...prev.slice(-19),
+      {
+        gameId: activeGame.id,
+        type: 'player',
+        side,
+        playerId,
+        prevPlayerFouls,
+        prevTeamFouls,
+        label: `#${targetPlayer.num} ${delta > 0 ? '+F' : '-F'}`
+      }
+    ]);
+
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
@@ -1065,9 +1090,7 @@ export default function App() {
           [teamKey]: {
             ...g[teamKey],
             roster: g[teamKey].roster.map((p) =>
-              p.id === playerId
-                ? { ...p, fouls: Math.max(0, Math.min(5, (p.fouls || 0) + delta)) }
-                : p
+              p.id === playerId ? { ...p, fouls: nextPlayerFouls } : p
             )
           }
         };
@@ -1078,6 +1101,41 @@ export default function App() {
     updateTracker((t) => ({
       ...t,
       [foulKey]: Math.max(0, (t[foulKey] || 0) + delta)
+    }));
+  };
+
+  const latestFoulUndo = [...foulUndoStack].reverse().find((item) => item.gameId === activeGame.id) || null;
+
+  const undoLastFoul = () => {
+    if (!latestFoulUndo) return;
+    const entryIdx = foulUndoStack.lastIndexOf(latestFoulUndo);
+    setFoulUndoStack((prev) => prev.filter((_, idx) => idx !== entryIdx));
+
+    const foulKey = latestFoulUndo.side === 'home' ? 'homePeriodFouls' : 'awayPeriodFouls';
+    if (latestFoulUndo.type === 'player' && latestFoulUndo.playerId) {
+      const teamKey = latestFoulUndo.side === 'home' ? 'homeTeam' : 'awayTeam';
+      setGames((prev) =>
+        prev.map((g) => {
+          if (g.id !== latestFoulUndo.gameId) return g;
+          const updated = {
+            ...g,
+            [teamKey]: {
+              ...g[teamKey],
+              roster: g[teamKey].roster.map((p) =>
+                p.id === latestFoulUndo.playerId
+                  ? { ...p, fouls: latestFoulUndo.prevPlayerFouls }
+                  : p
+              )
+            }
+          };
+          syncGameDoc(updated);
+          return updated;
+        })
+      );
+    }
+    updateTracker((t) => ({
+      ...t,
+      [foulKey]: latestFoulUndo.prevTeamFouls
     }));
   };
 
@@ -1569,14 +1627,38 @@ export default function App() {
 
   const addBenchTechnicalFoul = (side) => {
     const foulKey = side === 'home' ? 'homePeriodFouls' : 'awayPeriodFouls';
+    const teamShort = side === 'home' ? activeGame.homeTeam.shortName : activeGame.awayTeam.shortName;
+    const prevTeamFouls = tracker[foulKey] || 0;
+    setFoulUndoStack((prev) => [
+      ...prev.slice(-19),
+      {
+        gameId: activeGame.id,
+        type: 'tech',
+        side,
+        prevTeamFouls,
+        label: `${teamShort} +TECH`
+      }
+    ]);
     updateTracker((t) => ({
       ...t,
-      [foulKey]: t[foulKey] + 1
+      [foulKey]: (t[foulKey] || 0) + 1
     }));
   };
 
   // Cue Execution Controls
   const setCueStatus = (cueId, status) => {
+    const targetCue = activeGame.cues.find((c) => c.id === cueId);
+    if (!targetCue || targetCue.status === status) return;
+    const prevStatuses = Object.fromEntries(activeGame.cues.map((c) => [c.id, c.status]));
+    setCueUndoStack((prev) => [
+      ...prev.slice(-19),
+      {
+        gameId: activeGame.id,
+        prevStatuses,
+        label: `${targetCue.title} → ${status.toUpperCase()}`
+      }
+    ]);
+
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
@@ -1601,6 +1683,18 @@ export default function App() {
       liveIdx >= 0
         ? cues.findIndex((c, idx) => idx > liveIdx && c.status === 'queued')
         : cues.findIndex((c) => c.status === 'queued');
+    if (liveIdx < 0 && nextQueuedIdx < 0) return;
+
+    const prevStatuses = Object.fromEntries(cues.map((c) => [c.id, c.status]));
+    const nextTitle = nextQueuedIdx >= 0 ? cues[nextQueuedIdx].title : 'Done';
+    setCueUndoStack((prev) => [
+      ...prev.slice(-19),
+      {
+        gameId: activeGame.id,
+        prevStatuses,
+        label: `Advance → ${nextTitle}`
+      }
+    ]);
 
     setGames((prev) =>
       prev.map((g) => {
@@ -1612,6 +1706,30 @@ export default function App() {
             if (idx === nextQueuedIdx) return { ...c, status: 'live' };
             return c;
           })
+        };
+        syncGameDoc(updated);
+        return updated;
+      })
+    );
+  };
+
+  const latestCueUndo = [...cueUndoStack].reverse().find((item) => item.gameId === activeGame.id) || null;
+
+  const undoLastCue = () => {
+    if (!latestCueUndo) return;
+    const entryIdx = cueUndoStack.lastIndexOf(latestCueUndo);
+    setCueUndoStack((prev) => prev.filter((_, idx) => idx !== entryIdx));
+
+    setGames((prev) =>
+      prev.map((g) => {
+        if (g.id !== latestCueUndo.gameId) return g;
+        const updated = {
+          ...g,
+          cues: g.cues.map((c) =>
+            latestCueUndo.prevStatuses[c.id]
+              ? { ...c, status: latestCueUndo.prevStatuses[c.id] }
+              : c
+          )
         };
         syncGameDoc(updated);
         return updated;
@@ -2554,6 +2672,16 @@ export default function App() {
                 </button>
 
                 <button
+                  onClick={undoLastCue}
+                  disabled={!latestCueUndo}
+                  className="bg-slate-950/80 hover:bg-slate-900 disabled:opacity-35 text-amber-300 border border-amber-400/30 px-2.5 py-2 rounded-xl text-xs font-black flex items-center gap-1 transition cursor-pointer disabled:cursor-not-allowed"
+                  title={latestCueUndo ? `Undo last cue change: ${latestCueUndo.label}` : 'No cue changes to undo'}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Undo Cue</span>
+                </button>
+
+                <button
                   onClick={advanceNextCue}
                   className="bg-[#CC4E00] hover:bg-[#e05800] text-white px-3 py-2 rounded-xl text-xs font-black tracking-wide shadow-lg flex items-center gap-1 transition cursor-pointer"
                 >
@@ -2780,6 +2908,15 @@ export default function App() {
                   </span>
                 </button>
                 <button
+                  onClick={undoLastFoul}
+                  disabled={!latestFoulUndo}
+                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-35 text-rose-300 border border-rose-500/35 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  title={latestFoulUndo ? `Undo last foul: ${latestFoulUndo.label}` : 'No fouls to undo'}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{latestFoulUndo ? `Undo (${latestFoulUndo.label})` : 'Undo Foul'}</span>
+                </button>
+                <button
                   onClick={() => updateTracker({ homePeriodFouls: 0, awayPeriodFouls: 0 })}
                   className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
@@ -2808,14 +2945,26 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  {liveCue && (
-                    <button
-                      onClick={advanceNextCue}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer"
-                    >
-                      Done → Next Read
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {latestCueUndo && (
+                      <button
+                        onClick={undoLastCue}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-amber-300 border border-amber-500/40 text-xs font-black flex items-center gap-1 cursor-pointer"
+                        title={`Undo: ${latestCueUndo.label}`}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Undo Cue</span>
+                      </button>
+                    )}
+                    {liveCue && (
+                      <button
+                        onClick={advanceNextCue}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer"
+                      >
+                        Done → Next Read
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {liveCue ? (
