@@ -2439,23 +2439,30 @@ export default function App() {
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
         const idx = g.cues.findIndex((c) => c.id === cueId);
-        const newIdx = idx + direction;
-        if (idx < 0 || newIdx < 0 || newIdx >= g.cues.length) return g;
-        const updated = [...g.cues];
-        const [moved] = updated.splice(idx, 1);
-        updated.splice(newIdx, 0, moved);
-        return { ...g, cues: updated };
+        if (idx < 0) return g;
+        const cuePhase = g.cues[idx].phase;
+        let targetIdx = idx + direction;
+        while (targetIdx >= 0 && targetIdx < g.cues.length && g.cues[targetIdx].phase !== cuePhase) {
+          targetIdx += direction;
+        }
+        if (targetIdx < 0 || targetIdx >= g.cues.length) return g;
+        const updatedCues = [...g.cues];
+        [updatedCues[idx], updatedCues[targetIdx]] = [updatedCues[targetIdx], updatedCues[idx]];
+        const updatedGame = { ...g, cues: updatedCues };
+        syncGameDoc(updatedGame);
+        return updatedGame;
       })
     );
   };
 
   const deleteCue = (cueId) => {
     setGames((prev) =>
-      prev.map((g) =>
-        g.id === activeGame.id
-          ? { ...g, cues: g.cues.filter((c) => c.id !== cueId) }
-          : g
-      )
+      prev.map((g) => {
+        if (g.id !== activeGame.id) return g;
+        const updatedGame = { ...g, cues: g.cues.filter((c) => c.id !== cueId) };
+        syncGameDoc(updatedGame);
+        return updatedGame;
+      })
     );
   };
 
@@ -2463,10 +2470,8 @@ export default function App() {
     setGames((prev) =>
       prev.map((g) => {
         if (g.id !== activeGame.id) return g;
-        if (isNewCueModal) {
-          return {
-            ...g,
-            cues: [
+        const updatedCues = isNewCueModal
+          ? [
               ...g.cues,
               {
                 ...cueData,
@@ -2475,12 +2480,10 @@ export default function App() {
                 promoReady: false
               }
             ]
-          };
-        }
-        return {
-          ...g,
-          cues: g.cues.map((c) => (c.id === cueData.id ? cueData : c))
-        };
+          : g.cues.map((c) => (c.id === cueData.id ? cueData : c));
+        const updatedGame = { ...g, cues: updatedCues };
+        syncGameDoc(updatedGame);
+        return updatedGame;
       })
     );
     setEditingCue(null);
