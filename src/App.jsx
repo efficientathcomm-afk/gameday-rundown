@@ -1062,6 +1062,9 @@ export default function App() {
   // Auto-Built Starting Lineup Read State
   const [lineupSortMode, setLineupSortMode] = useState('position'); // 'position' | 'number' | 'click'
   const [lineupCadence, setLineupCadence] = useState('standard'); // 'standard' | 'arena' | 'compact'
+  const [coachIntroOrder, setCoachIntroOrder] = useState('hc-first'); // 'hc-first' | 'asst-first' | 'hc-only'
+  const [coachIntroStyle, setCoachIntroStyle] = useState('standard'); // 'standard' | 'arena' | 'compact'
+  const [coachShowSeason, setCoachShowSeason] = useState(true);
   const [lineupShowClass, setLineupShowClass] = useState(true);
   const [lineupShowHometown, setLineupShowHometown] = useState(true);
   const [lineupShowPronunciation, setLineupShowPronunciation] = useState(true);
@@ -1083,8 +1086,10 @@ export default function App() {
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [staffDraft, setStaffDraft] = useState({
     homeHeadCoach: '',
+    homeHeadCoachSeason: '',
     homeAssistants: '',
     awayHeadCoach: '',
+    awayHeadCoachSeason: '',
     awayAssistants: '',
     referee: '',
     umpire1: '',
@@ -1745,18 +1750,66 @@ export default function App() {
     const awayLines = awayEntries.map((e) => e.line);
     const homeLines = homeEntries.map((e) => e.line);
 
-    const awayCoachLine =
-      lineupShowCoaches && activeGame.awayTeam.headCoach
-        ? `The ${activeGame.awayTeam.name} are led by Head Coach ${activeGame.awayTeam.headCoach}${
-            activeGame.awayTeam.assistants ? `, assisted by ${activeGame.awayTeam.assistants}.` : '.'
-          }`
-        : '';
-    const homeCoachLine =
-      lineupShowCoaches && activeGame.homeTeam.headCoach
-        ? `The ${activeGame.homeTeam.name} are led by Head Coach ${activeGame.homeTeam.headCoach}${
-            activeGame.homeTeam.assistants ? `, assisted by ${activeGame.homeTeam.assistants}.` : '.'
-          }`
-        : '';
+    const normalizeSeasonLabel = (raw) => {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      if (/season|year/i.test(s)) return s;
+      if (/^\d+$/.test(s)) {
+        const n = parseInt(s, 10);
+        const mod100 = n % 100;
+        const suffix =
+          mod100 >= 11 && mod100 <= 13
+            ? 'th'
+            : n % 10 === 1
+            ? 'st'
+            : n % 10 === 2
+            ? 'nd'
+            : n % 10 === 3
+            ? 'rd'
+            : 'th';
+        return `${n}${suffix} season`;
+      }
+      if (/^\d+(st|nd|rd|th)$/i.test(s)) return `${s} season`;
+      return s;
+    };
+
+    const formatCoachLine = (team) => {
+      if (!lineupShowCoaches || !team?.headCoach) return '';
+      const hc = team.headCoach.trim();
+      const teamName = team.name || 'team';
+      const asst =
+        coachIntroOrder !== 'hc-only' && team.assistants ? team.assistants.trim() : '';
+      const season = coachShowSeason ? normalizeSeasonLabel(team.headCoachSeason) : '';
+
+      if (coachIntroStyle === 'compact') {
+        const hcPart = season ? `Head Coach: ${hc} (${season}).` : `Head Coach: ${hc}.`;
+        if (!asst) return hcPart;
+        return coachIntroOrder === 'asst-first'
+          ? `Assistants: ${asst}. ${hcPart}`
+          : `${hcPart} Assistants: ${asst}.`;
+      }
+
+      if (coachIntroStyle === 'arena') {
+        const seasonLead = season ? `, in their ${season},` : '';
+        const hcLead = `And the ${teamName} Head Coach${seasonLead}... ${hc}!`;
+        if (!asst) return hcLead;
+        return coachIntroOrder === 'asst-first'
+          ? `Assisted by ${asst}. ${hcLead}`
+          : `${hcLead} Assisted by ${asst}.`;
+      }
+
+      // standard
+      const seasonClause = season ? ` in their ${season}` : '';
+      if (!asst) {
+        return `The ${teamName} are led by Head Coach ${hc}${seasonClause}.`;
+      }
+      return coachIntroOrder === 'asst-first'
+        ? `Assisted by ${asst}, the ${teamName} are led by Head Coach ${hc}${seasonClause}.`
+        : `The ${teamName} are led by Head Coach ${hc}${seasonClause}, assisted by ${asst}.`;
+    };
+
+    const awayCoachLine = formatCoachLine(activeGame.awayTeam);
+    const homeCoachLine = formatCoachLine(activeGame.homeTeam);
 
     const off = activeGame.officials || {};
     const officialParts = [
@@ -1797,14 +1850,19 @@ export default function App() {
     lineupShowHometown,
     lineupShowPronunciation,
     lineupShowCoaches,
-    lineupShowOfficials
+    lineupShowOfficials,
+    coachIntroOrder,
+    coachIntroStyle,
+    coachShowSeason
   ]);
 
   const openStaffModal = () => {
     setStaffDraft({
       homeHeadCoach: activeGame.homeTeam.headCoach || '',
+      homeHeadCoachSeason: activeGame.homeTeam.headCoachSeason || '',
       homeAssistants: activeGame.homeTeam.assistants || '',
       awayHeadCoach: activeGame.awayTeam.headCoach || '',
+      awayHeadCoachSeason: activeGame.awayTeam.headCoachSeason || '',
       awayAssistants: activeGame.awayTeam.assistants || '',
       referee: activeGame.officials?.referee || '',
       umpire1: activeGame.officials?.umpire1 || '',
@@ -1822,11 +1880,13 @@ export default function App() {
           homeTeam: {
             ...g.homeTeam,
             headCoach: staffDraft.homeHeadCoach.trim(),
+            headCoachSeason: staffDraft.homeHeadCoachSeason.trim(),
             assistants: staffDraft.homeAssistants.trim()
           },
           awayTeam: {
             ...g.awayTeam,
             headCoach: staffDraft.awayHeadCoach.trim(),
+            headCoachSeason: staffDraft.awayHeadCoachSeason.trim(),
             assistants: staffDraft.awayAssistants.trim()
           },
           officials: {
@@ -3253,7 +3313,7 @@ export default function App() {
             boardRoutes: [
               {
                 id: `br-lu-vis-coach-${stamp}`,
-                slate: `GFX: ${awayShort} Head Coach — ${coachName}`,
+                slate: `GFX: ${awayShort} Head Coach — ${coachName}${activeGame.awayTeam.headCoachSeason ? ` (${activeGame.awayTeam.headCoachSeason})` : ''}`,
                 zone: primaryZone
               }
             ],
@@ -3312,7 +3372,7 @@ export default function App() {
             boardRoutes: [
               {
                 id: `br-lu-home-coach-${stamp}`,
-                slate: `GFX: ${homeShort} Head Coach — ${coachName}`,
+                slate: `GFX: ${homeShort} Head Coach — ${coachName}${activeGame.homeTeam.headCoachSeason ? ` (${activeGame.homeTeam.headCoachSeason})` : ''}`,
                 zone: primaryZone
               }
             ],
@@ -4614,6 +4674,39 @@ export default function App() {
                       <span>{opt.label}</span>
                     </label>
                   ))}
+                  {lineupShowCoaches && (
+                    <div className="flex flex-wrap items-center gap-2 ml-auto pl-2 border-l border-slate-700/80">
+                      <select
+                        value={coachIntroOrder}
+                        onChange={(e) => setCoachIntroOrder(e.target.value)}
+                        className="px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 border border-slate-700 text-[11px] font-bold cursor-pointer"
+                        title="Order of Head Coach and Assistant Coaches"
+                      >
+                        <option value="hc-first">Coaches: HC → Asst</option>
+                        <option value="asst-first">Coaches: Asst → HC</option>
+                        <option value="hc-only">Coaches: HC Only</option>
+                      </select>
+                      <select
+                        value={coachIntroStyle}
+                        onChange={(e) => setCoachIntroStyle(e.target.value)}
+                        className="px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-sky-300 border border-slate-700 text-[11px] font-bold cursor-pointer"
+                        title="Spoken coach intro style"
+                      >
+                        <option value="standard">Coach Style: Standard</option>
+                        <option value="arena">Coach Style: Arena Intro</option>
+                        <option value="compact">Coach Style: Compact</option>
+                      </select>
+                      <label className="inline-flex items-center gap-1 font-bold text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={coachShowSeason}
+                          onChange={(e) => setCoachShowSeason(e.target.checked)}
+                          className="accent-amber-500"
+                        />
+                        <span>Season</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm leading-relaxed text-slate-100">
@@ -6388,12 +6481,21 @@ export default function App() {
                 <label className="block font-bold text-orange-300 mb-1">
                   Home Head Coach ({activeGame.homeTeam.shortName})
                 </label>
-                <input
-                  value={staffDraft.homeHeadCoach}
-                  onChange={(e) => setStaffDraft({ ...staffDraft, homeHeadCoach: e.target.value })}
-                  placeholder="e.g. George Petrie"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                />
+                <div className="flex gap-2">
+                  <input
+                    value={staffDraft.homeHeadCoach}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, homeHeadCoach: e.target.value })}
+                    placeholder="e.g. George Petrie"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                  <input
+                    value={staffDraft.homeHeadCoachSeason}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, homeHeadCoachSeason: e.target.value })}
+                    placeholder="Season (e.g. 12th)"
+                    className="w-28 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-amber-300"
+                    title="Auto-formats numbers/ordinals like 12 or 12th into '12th season'"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-bold text-slate-400 mb-1">
@@ -6410,12 +6512,21 @@ export default function App() {
                 <label className="block font-bold text-slate-300 mb-1">
                   Visitor Head Coach ({activeGame.awayTeam.shortName})
                 </label>
-                <input
-                  value={staffDraft.awayHeadCoach}
-                  onChange={(e) => setStaffDraft({ ...staffDraft, awayHeadCoach: e.target.value })}
-                  placeholder="e.g. Glenn Robinson"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                />
+                <div className="flex gap-2">
+                  <input
+                    value={staffDraft.awayHeadCoach}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, awayHeadCoach: e.target.value })}
+                    placeholder="e.g. Glenn Robinson"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                  <input
+                    value={staffDraft.awayHeadCoachSeason}
+                    onChange={(e) => setStaffDraft({ ...staffDraft, awayHeadCoachSeason: e.target.value })}
+                    placeholder="Season (e.g. 8th)"
+                    className="w-28 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-amber-300"
+                    title="Auto-formats numbers/ordinals like 8 or 8th into '8th season'"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-bold text-slate-400 mb-1">
